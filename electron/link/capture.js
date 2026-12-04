@@ -104,4 +104,19 @@ function installCapture(store, currentUser) {
     })()
   }
 }
-module.exports = { installCapture }
+// Secondary writable connections (worker threads) share the database file and
+// therefore its capture triggers, but not the SQL functions installCapture()
+// registers on the main connection. SQLite resolves trigger-body functions when
+// a statement is prepared, so register inert versions that keep capture off:
+// such maintenance writes are not user edits, matching _withLinkSuppressed().
+function registerInertCapture(db) {
+  db.function('link_enabled', () => 0)
+  db.function('link_tombstone_clear_enabled', () => 0)
+  db.function('link_device', () => null)
+  db.function('link_user', () => null)
+  db.function('link_uuid', () => randomUUID())
+  db.function('link_clock', () => '')
+  db.function('link_track_key', (artist, title, duration) => trackKey({ artist, title, duration }))
+  db.function('link_tombstone_key', (artist, title, duration) => trackKey({ artist, title, duration }))
+}
+module.exports = { installCapture, registerInertCapture }

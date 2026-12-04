@@ -15,6 +15,7 @@ function getDataDir() {
 
 let db
 let _dataDir
+let dbReady = false
 
 function ensureStorageDirs() {
   fs.ensureDirSync(_dataDir)
@@ -24,6 +25,12 @@ function ensureStorageDirs() {
 }
 
 function initDB() {
+  // electron/main.js requires server/index.js (which calls initDB() and then
+  // createLink()) before calling initDB() itself. A second initialization would
+  // open a new connection and drop the Link capture triggers createLink() just
+  // installed, so desktop plays, likes and playlist edits would silently stop
+  // reaching paired phones. Keep the single, fully initialized connection.
+  if (dbReady && db?.open && _dataDir === getDataDir()) return db
   _dataDir = getDataDir()
   ensureStorageDirs()
 
@@ -419,6 +426,7 @@ function initDB() {
     db.prepare("UPDATE settings SET value = '0' WHERE key = 'prefer_media_keys' AND value = '1'").run()
   } catch {}
 
+  dbReady = true
   return db
 }
 

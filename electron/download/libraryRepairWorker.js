@@ -10,6 +10,8 @@ async function run() {
   try {
     db = new Database(workerData.databasePath, { fileMustExist: true })
     db.pragma('busy_timeout = 5000')
+    // Merges fire Link capture triggers on playlist_tracks/user_likes/tracks.
+    require('../link/capture').registerInertCapture(db)
     const repaired = await require('../libraryPathIdentity').repairSameFileRowsCooperative(db)
     parentPort.postMessage({ repaired })
   } catch (error) {
