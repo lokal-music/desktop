@@ -4,7 +4,7 @@ import { LayoutGrid, List, Music, Search, X, Clock, Shuffle, Play, FolderPlus, L
 import { useLocation, useNavigate } from 'react-router-dom'
 import { usePlayerStore } from '../store/player'
 import TrackList from '../components/TrackList'
-import FadeImg from '../components/FadeImg'
+import LibraryCoverArt from '../components/LibraryCoverArt'
 import ScanBanner from '../components/ScanBanner'
 import LibraryFolderBrowser from '../components/LibraryFolderBrowser'
 import { api } from '../api'
@@ -509,8 +509,8 @@ export default function Library() {
                 onDoubleClick={() => { if (!isMobileLinkedTrack(t)) void playLibrarySelection(tracks, t) }}
                 className="flex flex-col gap-2 text-left group"
               >
-                <div className="w-full aspect-square rounded-xl bg-elevated border border-border overflow-hidden flex items-center justify-center">
-                  {src ? <FadeImg src={src} className="w-full h-full object-cover" /> : <Music size={28} className="text-muted" />}
+                <div className="relative w-full aspect-square rounded-xl bg-elevated border border-border overflow-hidden flex items-center justify-center">
+                  {src ? <LibraryCoverArt track={t} alt={t.title} className="w-full h-full object-cover" /> : <Music size={28} className="text-muted" />}
                 </div>
                 <div>
                   <p className="text-xs font-medium text-white truncate">{t.title}</p>
