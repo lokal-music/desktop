@@ -55,12 +55,43 @@ let USER_AGENT = 'Lokal'
 try { USER_AGENT = `Lokal/${require('../../package.json').version}` } catch {}
 
 const searchCache = new Map() // `${key}\n${query}` -> { at, results }
+const searching = new Map() // `${key}\n${query}` -> Promise<results>
+const MAX_CONCURRENT_SEARCHES_PER_ADDON = 2
+const searchLimiters = new Map() // key -> { active, queue }
 // A search result may already contain the selected full recording URL. Keep
 // it inside the main process (never expose signed media URLs to the renderer).
 const inlineStreamCache = new Map() // `${key}\n${id}` -> { at, value }
 const catalogueCache = new Map() // `${key}\n${path}` -> { at, value }
 const streamCache = new Map() // `${key}\n${id}` -> stream
 const resolving = new Map()
+
+function withAddonSearchSlot(key, work) {
+  let state = searchLimiters.get(key)
+  if (!state) {
+    state = { active: 0, queue: [] }
+    searchLimiters.set(key, state)
+  }
+  const run = async () => {
+    try {
+      return await work()
+    } finally {
+      state.active--
+      const next = state.queue.shift()
+      if (next) next()
+      else if (state.active === 0) searchLimiters.delete(key)
+    }
+  }
+  if (state.active < MAX_CONCURRENT_SEARCHES_PER_ADDON) {
+    state.active++
+    return run()
+  }
+  return new Promise((resolve, reject) => {
+    state.queue.push(() => {
+      state.active++
+      run().then(resolve, reject)
+    })
+  })
+}
 
 // Diagnostics are opt-in per request and intentionally never carry track IDs,
 // add-on URLs, signed parameters, content keys, or JSON response bodies.
@@ -176,7 +207,9 @@ function readAll(db) {
 function writeAll(db, list) {
   db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(SETTINGS_KEY, JSON.stringify(list))
   searchCache.clear()
+  searching.clear()
   inlineStreamCache.clear()
+  catalogueCache.clear()
   streamCache.clear()
 }
 
@@ -428,38 +461,54 @@ async function search(db, key, query, { fetchImpl, limit = 20, timeoutMs = TIMEO
     report(onDiagnostic, 'search-cache-hit', { count: cached.results.length })
     return cached.results.slice(0, limit)
   }
-  const json = await getJson(endpoint(addon, '/search', { q }), { timeoutMs, fetchImpl, addonIntent: 'stream', signingKey: addon.signingKey || '', onDiagnostic })
-  const provider = providerFor(key)
-  const rows = [json.tracks, json.data?.tracks, json.results, json.items].find(Array.isArray) || []
-  report(onDiagnostic, 'search-payload', {
-    shape: Array.isArray(json.tracks) ? 'tracks' : Array.isArray(json.data?.tracks) ? 'data.tracks'
-      : Array.isArray(json.results) ? 'results' : Array.isArray(json.items) ? 'items' : 'missing',
-    received: rows.length,
-    valid: rows.filter(t => t && t.id != null && t.title).length,
-  })
-  const results = rows
-    .filter(t => t && t.id != null && t.title)
-    .map(t => {
-      const track = trackOf(t, provider)
-      // Mobile can play an already resolved streamURL from search. Cache only
-      // obvious progressive media: opaque endpoints may return JSON or an MPD
-      // and must still be resolved through /stream rather than sent to audio.
-      if (typeof t.streamURL === 'string' && t.streamURL.length < 8192 &&
-          !t.preview && !t.isPreview && !t.previewOnly && !t.isSample &&
-          t.encrypted !== true && !t.drm && !Object.keys(t.headers || {}).length) {
-        try {
-          const direct = new URL(require('./addonDash').guardMediaUrl(t.streamURL, addon.baseUrl))
-          if (/\.(?:flac|mp3|m4a|mp4|ogg|opus|wav|aac|webm)$/i.test(direct.pathname)) {
-            if (inlineStreamCache.size >= 200) inlineStreamCache.delete(inlineStreamCache.keys().next().value)
-            inlineStreamCache.set(`${key}\n${track.id}`, { at: Date.now(), value: { ...t, url: direct.toString() } })
-          }
-        } catch { /* The normal /stream path remains available. */ }
-      }
-      return track
+  if (searching.has(cacheKey)) {
+    report(onDiagnostic, 'search-inflight')
+    const results = await searching.get(cacheKey)
+    return results.slice(0, limit)
+  }
+  const job = withAddonSearchSlot(key, async () => {
+    const json = await getJson(endpoint(addon, '/search', { q }), { timeoutMs, fetchImpl, addonIntent: 'stream', signingKey: addon.signingKey || '', onDiagnostic })
+    const provider = providerFor(key)
+    const rows = [json.tracks, json.data?.tracks, json.results, json.items].find(Array.isArray) || []
+    report(onDiagnostic, 'search-payload', {
+      shape: Array.isArray(json.tracks) ? 'tracks' : Array.isArray(json.data?.tracks) ? 'data.tracks'
+        : Array.isArray(json.results) ? 'results' : Array.isArray(json.items) ? 'items' : 'missing',
+      received: rows.length,
+      valid: rows.filter(t => t && t.id != null && t.title).length,
     })
-  if (searchCache.size > 100) searchCache.delete(searchCache.keys().next().value)
-  searchCache.set(cacheKey, { at: Date.now(), results })
-  report(onDiagnostic, 'search-normalized', { count: results.length, withArtwork: results.filter(t => !!t.thumbnail).length })
+    const results = rows
+      .filter(t => t && t.id != null && t.title)
+      .map(t => {
+        const track = trackOf(t, provider)
+        // Mobile can play an already resolved streamURL from search. Cache only
+        // obvious progressive media: opaque endpoints may return JSON or an MPD
+        // and must still be resolved through /stream rather than sent to audio.
+        if (typeof t.streamURL === 'string' && t.streamURL.length < 8192 &&
+            !t.preview && !t.isPreview && !t.previewOnly && !t.isSample &&
+            t.encrypted !== true && !t.drm && !Object.keys(t.headers || {}).length) {
+          try {
+            const direct = new URL(require('./addonDash').guardMediaUrl(t.streamURL, addon.baseUrl))
+            if (/\.(?:flac|mp3|m4a|mp4|ogg|opus|wav|aac|webm)$/i.test(direct.pathname)) {
+              if (inlineStreamCache.size >= 200) inlineStreamCache.delete(inlineStreamCache.keys().next().value)
+              inlineStreamCache.set(`${key}\n${track.id}`, { at: Date.now(), value: { ...t, url: direct.toString() } })
+            }
+          } catch { /* The normal /stream path remains available. */ }
+        }
+        return track
+      })
+    // Never cache empty search results: transient misses or upstream blips must
+    // be retryable on the next lookup instead of poisoning the cache for 5 min.
+    if (results.length > 0) {
+      if (searchCache.size > 100) searchCache.delete(searchCache.keys().next().value)
+      searchCache.set(cacheKey, { at: Date.now(), results })
+    }
+    report(onDiagnostic, 'search-normalized', { count: results.length, withArtwork: results.filter(t => !!t.thumbnail).length })
+    return results
+  }).finally(() => {
+    if (searching.get(cacheKey) === job) searching.delete(cacheKey)
+  })
+  searching.set(cacheKey, job)
+  const results = await job
   return results.slice(0, limit)
 }
 
@@ -569,9 +618,12 @@ async function resolveStream(db, key, id, { fetchImpl, force = false, download =
     report(onDiagnostic, 'resolve-cache-hit', { transport: cached.type || 'url' })
     return cached
   }
-  if (!force && resolving.has(cacheKey)) {
+  // Keep short-timeout automatic prepares isolated from full playback resolves
+  // so a 6s automatic timeout cannot abort a concurrent 15s playback request.
+  const resolvingKey = `${cacheKey}\n${timeoutMs < TIMEOUT_MS.stream ? 'short' : 'full'}`
+  if (!force && resolving.has(resolvingKey)) {
     report(onDiagnostic, 'resolve-inflight')
-    return resolving.get(cacheKey)
+    return resolving.get(resolvingKey)
   }
   // LastWave may wrap the real audio inside "stream" and/or "data".
   // Its default format=manifest="dash" is not proof that the returned URL
@@ -593,7 +645,8 @@ async function resolveStream(db, key, id, { fetchImpl, force = false, download =
     catch (error) {
       // Mobile retries transient stream minting errors once, preserving the
       // exact signing/intent scope; never retry auth or entitlement failures.
-      if (error?.status !== 502 && error?.status !== 503) throw error
+      if (error?.status !== 502 && error?.status !== 503 && error?.status !== 504) throw error
+      await new Promise(resolve => setTimeout(resolve, 200))
       raw = await getJson(url, options)
     }
     const layers = [raw, raw.data, raw.stream, raw.data?.stream]
@@ -661,8 +714,10 @@ async function resolveStream(db, key, id, { fetchImpl, force = false, download =
   })().catch(error => {
     report(onDiagnostic, 'resolve-failed', { status: Number(error?.status) || null, name: error?.name || 'Error' })
     throw error
-  }).finally(() => resolving.delete(cacheKey))
-  resolving.set(cacheKey, job)
+  }).finally(() => {
+    if (resolving.get(resolvingKey) === job) resolving.delete(resolvingKey)
+  })
+  resolving.set(resolvingKey, job)
   return job
 }
 

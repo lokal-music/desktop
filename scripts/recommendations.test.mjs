@@ -672,3 +672,67 @@ test('a failed or unsuitable video fallback continues source order, while cancel
   assert.deepEqual(await resolveRecommendationTracks([song(1)], client, { sources: [{ id: 'yt' }], isCurrent: () => current }), [])
   assert.equal(saved.length, 0)
 })
+
+test('apostrophe normalization, multi-artist credits, and Deluxe/Radio Edit suffixes match cleanly', async () => {
+  const { recommendationKey, searchTitle } = await import('../src/recommendations.js')
+
+  // Apostrophes normalize identically (matching sources.js plainKey).
+  assert.equal(recommendationKey("Don't Stop Me Now"), recommendationKey('Dont Stop Me Now'))
+  assert.equal(recommendationKey('Don’t Stop Me Now'), recommendationKey('Dont Stop Me Now'))
+  assert.ok(recommendationMatch(
+    { title: "Don't Start Now", artist: 'Dua Lipa' },
+    [{ title: 'Dont Start Now', artist: 'Dua Lipa' }],
+  ))
+  assert.ok(recommendationMatch(
+    { title: 'Dont Start Now', artist: 'Dua Lipa' },
+    [{ title: "Don't Start Now", artist: 'Dua Lipa' }],
+  ))
+
+  // Multi-artist credits (&, /, x, vs.) match the lead artist in both directions.
+  for (const sep of [' & ', ' / ', ' x ', ' vs. ']) {
+    const collab = `Calvin Harris${sep}Dua Lipa`
+    assert.ok(
+      recommendationMatch(
+        { title: 'One Kiss', artist: collab },
+        [{ title: 'One Kiss', artist: 'Calvin Harris', artists: ['Calvin Harris'] }],
+      ),
+      `candidate "${collab}" should match lead artist result`,
+    )
+    assert.ok(
+      recommendationMatch(
+        { title: 'One Kiss', artist: 'Calvin Harris' },
+        [{ title: 'One Kiss', artist: collab, artists: [collab] }],
+      ),
+      `lead artist candidate should match "${collab}" result`,
+    )
+  }
+
+  // Non-structural catalogue suffixes are stripped while distinct versions stay distinct.
+  for (const suffix of ['(Radio Edit)', '(Single)', '(Deluxe)', '(Deluxe Edition)', '(Bonus Track)', '- Radio Edit', '- Deluxe Edition']) {
+    assert.equal(searchTitle(`Blinding Lights ${suffix}`), 'Blinding Lights', suffix)
+    assert.ok(
+      recommendationMatch(
+        { title: 'Blinding Lights', artist: 'The Weeknd' },
+        [{ title: `Blinding Lights ${suffix}`, artist: 'The Weeknd' }],
+      ),
+      `should match ${suffix}`,
+    )
+    assert.ok(
+      recommendationMatch(
+        { title: `Blinding Lights ${suffix}`, artist: 'The Weeknd' },
+        [{ title: 'Blinding Lights', artist: 'The Weeknd' }],
+      ),
+      `reverse should match ${suffix}`,
+    )
+  }
+  for (const distinct of ['(Remix)', '(Live)', '(Cover)', '(Acoustic)', '(Instrumental)', '(Sped Up)', '(Slowed)', '(Edit)']) {
+    assert.equal(
+      recommendationMatch(
+        { title: 'Blinding Lights', artist: 'The Weeknd' },
+        [{ title: `Blinding Lights ${distinct}`, artist: 'The Weeknd' }],
+      ),
+      null,
+      `must not match ${distinct}`,
+    )
+  }
+})

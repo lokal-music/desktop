@@ -1,9 +1,9 @@
 import { api } from './api.js'
 import { DEFAULT_PLAYBACK_SOURCES, orderedPlaybackSources } from './playbackSources.js'
 import { isPlayable, providerLabel, streamRef } from './onlineTracks.js'
-import { AUTOMATIC_HTTP_BUDGET_MS, automaticHttpAddonHealth, isHttpAddonSource } from './onlineAddonHealth.mjs'
+import { AUTOMATIC_HTTP_BUDGET_MS, AUTOMATIC_HTTP_PREPARE_BUDGET_MS, automaticHttpAddonHealth, isHttpAddonSource } from './onlineAddonHealth.mjs'
 
-export const recommendationKey = value => String(value || '').normalize('NFKD').replace(/(\p{Script=Latin})\p{M}+/gu, '$1').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()
+export const recommendationKey = value => String(value || '').normalize('NFKD').replace(/(\p{Script=Latin})\p{M}+/gu, '$1').normalize('NFC').toLowerCase().replace(/['’`´]/g, '').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()
 export const songKey = track => `${recommendationKey(track?.artist)}\0${recommendationKey(track?.title)}`
 export const sourceName = source => source === 'listenbrainz' ? 'ListenBrainz' : source === 'youtube' ? 'YouTube Music' : source === 'spotify' ? 'Spotify' : 'Last.fm'
 
@@ -30,7 +30,7 @@ export function uniqueSongs(items) {
 const stripFeatured = suffix => /\b(?:remix|live|cover)\b/i.test(recommendationKey(suffix)) ? suffix : ''
 // The same recording under another label: "(2011 Remaster)", "- Remastered
 // 2003", "- Original Mix", "- Single Version", "(Mono)". Live, remix, edit... stay different songs.
-const SAME_RECORDING = '(?:(?:\\d{4}\\s+)?(?:digital(?:ly)?\\s+)?remaster(?:ed)?(?:\\s+\\d{4})?(?:\\s+version)?|(?:album|single|mono|stereo|lp)\\s+version|original\\s+mix|mono|stereo)'
+const SAME_RECORDING = '(?:(?:\\d{4}\\s+)?(?:digital(?:ly)?\\s+)?remaster(?:ed)?(?:\\s+\\d{4})?(?:\\s+version)?|(?:album|single|mono|stereo|lp)\\s+version|original\\s+mix|radio\\s+edit|single|deluxe(?:\\s+edition)?|bonus\\s+track|mono|stereo)'
 const sameRecordingBracket = new RegExp(`\\s*[([]${SAME_RECORDING}[)\\]]`, 'gi')
 const sameRecordingSuffix = new RegExp(`\\s+[-–—]\\s+${SAME_RECORDING}\\s*$`, 'i')
 // "[Explicit]", "(Clean Version)": labels of the same recording.
@@ -45,14 +45,21 @@ export const mainArtist = artist => String(artist || '').replace(featBracket, ''
 // CSV imports flatten semicolon-separated credits into commas. Keep known
 // comma-containing artist names intact, including when followed by guests.
 const COMMA_ARTISTS = ['Tyler, The Creator', 'Earth, Wind & Fire', 'Crosby, Stills, Nash & Young', 'Crosby, Stills & Nash', 'Emerson, Lake & Palmer']
+const CREDIT_SPLIT = /\s+(?:&|\/|x|vs\.?)\s+/i
+function splitCreditLead(name) {
+  const clean = mainArtist(name).normalize('NFC')
+  const lower = clean.toLowerCase()
+  if (COMMA_ARTISTS.some(preserved => lower === preserved.toLowerCase() || lower.startsWith(preserved.toLowerCase() + ','))) return clean
+  return clean.split(CREDIT_SPLIT)[0].trim()
+}
 function leadArtist(candidate) {
   // A provider's structured credit is authoritative; never split that name.
   if (candidate.artists?.[0]) return mainArtist(candidate.artists[0])
   const artist = mainArtist(candidate.artist).normalize('NFC')
-  if (artist.includes(';')) return artist.split(';')[0].trim()
+  if (artist.includes(';')) return splitCreditLead(artist.split(';')[0].trim())
   const lower = artist.toLowerCase()
   const preserved = COMMA_ARTISTS.find(name => lower === name.toLowerCase() || lower.startsWith(name.toLowerCase() + ','))
-  return preserved ? artist.slice(0, preserved.length) : artist.split(',')[0].trim()
+  return preserved ? artist.slice(0, preserved.length) : splitCreditLead(artist.split(',')[0].trim())
 }
 
 /**
@@ -116,7 +123,15 @@ export function recommendationMatch(candidate, results, { provider } = {}) {
   const leadKey = recommendationKey(leadArtist(candidate)).replace(/ topic$/, '')
   // The same artists without their guests ("Estelle [feat. Joi]" is Estelle),
   // and, on an album's page, the album's artist ("Estelle, D-Nice & ...").
-  const artistKeys = new Set([artist, leadKey, recommendationKey(mainArtist(candidate.artist)), recommendationKey(mainArtist(candidate.artists?.[0])), recommendationKey(mainArtist(candidate.album_artist))].filter(Boolean))
+  const artistKeys = new Set([
+    artist,
+    leadKey,
+    recommendationKey(mainArtist(candidate.artist)),
+    recommendationKey(splitCreditLead(candidate.artist)),
+    recommendationKey(mainArtist(candidate.artists?.[0])),
+    recommendationKey(splitCreditLead(candidate.artists?.[0])),
+    recommendationKey(mainArtist(candidate.album_artist)),
+  ].filter(Boolean))
   const sameArtist = name => artistKeys.has(recommendationKey(mainArtist(name)).replace(/ topic$/, ''))
   // Require both title and artist. A catalogue search is playback resolution,
   // not a second recommendation engine. Covers/remixes must not replace songs.
@@ -136,7 +151,7 @@ export function recommendationMatch(candidate, results, { provider } = {}) {
     // artist/title pair; a bare title on an unrelated channel is insufficient.
     if (youtube && (prefixedArtist || suffixedArtist)) return true
     const artists = Array.isArray(result.artists) ? result.artists : [result.artist]
-    return artists.some(sameArtist) || sameArtist(result.artist) || sameArtist(leadArtist(result))
+    return artists.some(sameArtist) || sameArtist(result.artist) || sameArtist(leadArtist(result)) || sameArtist(splitCreditLead(result.artist))
   })
   const album = recommendationKey(candidate.album)
   return (album && matches.find(result => recommendationKey(result.album) === album)) || matches[0] || null
@@ -313,22 +328,9 @@ export async function resolveRecommendationTracks(candidates, client = api, opti
       // configured provider order. Only a real library file takes precedence.
       let row = recommendationMatch(candidate, rows.filter(track => playableRecommendation(track) && !track.missing && !track.file_path.startsWith('ghost://')))
       if (!row) {
-        // Warm at most three HTTP metadata lookups concurrently when a
-        // recommendation reaches those providers. Only actual playback
-        // follows saved priority; no audio is fetched speculatively.
-        const preparedHttp = new Map()
-        const warmHttp = index => {
-          for (const upcoming of sources.slice(index).filter(s => isHttpAddonSource(s)).slice(0, 3)) {
-            if (preparedHttp.has(upcoming.id) || automaticHttpAddonHealth.shouldSkip(upcoming, sources)) continue
-            preparedHttp.set(upcoming.id, searchHttpAddonWithinBudget(upcoming, candidate, client)
-              .catch(error => ({ match: null, error: String(error?.message || error) })))
-          }
-        }
         for (const [index, source] of sources.entries()) {
           const quickHttp = isHttpAddonSource(source) && sources.length > 1 && !startFromProvider
           if (quickHttp && automaticHttpAddonHealth.shouldSkip(source, sources)) continue
-          if (quickHttp) warmHttp(index)
-          const httpDeadline = quickHttp ? Date.now() + AUTOMATIC_HTTP_BUDGET_MS : null
           if (!isCurrent()) return null
           const failed = (reason, detail) => { if (isCurrent()) onProviderFailure?.({ candidate, source, nextSource: sources[index + 1], reason, ...(detail ? { detail } : {}) }) }
           let matchFound = false
@@ -338,7 +340,8 @@ export async function resolveRecommendationTracks(candidates, client = api, opti
             let match = direct ? { ...candidate, videoId, provider: 'yt', id: videoId } : null
             let searchError = ''
             if (!direct && quickHttp) {
-              const result = await (preparedHttp.get(source.id) || searchHttpAddonWithinBudget(source, candidate, client))
+              const result = await searchHttpAddonWithinBudget(source, candidate, client)
+                .catch(error => ({ match: null, error: String(error?.message || error) }))
               match = result.match
               searchError = result.error
             }
@@ -382,8 +385,10 @@ export async function resolveRecommendationTracks(candidates, client = api, opti
             if (!match) { failed('not-found'); continue }
             matchFound = true
             let detail
+            // Search and stream preparation each get their own budget so a slow
+            // metadata search does not starve stream resolution.
             const httpPrepareBudget = quickHttp
-              ? Math.max(1, httpDeadline - Date.now()) : prepareTimeoutMs
+              ? Math.min(prepareTimeoutMs, AUTOMATIC_HTTP_PREPARE_BUDGET_MS) : prepareTimeoutMs
             const unavailable = match.preview ? 'preview' : prepareStreams || source.id === 'sc' ? await playbackAvailability(
               match, source.id, client, httpPrepareBudget,
               message => { detail = message },

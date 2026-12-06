@@ -102,12 +102,12 @@ async function fetchAddonMedia(url, { fetchImpl, headers, signal }) {
   try {
     return await addons.fetchChecked(url, { fetchImpl, headers, signal: controller.signal })
   } catch (e) {
-    signal?.removeEventListener?.('abort', cancel)
     if (timedOut) throw new Error("The addon's audio server took too long to answer.")
     throw e
   } finally {
     // Only the wait for the answer is timed: the song itself streams as long as it lasts.
     clearTimeout(timer)
+    signal?.removeEventListener?.('abort', cancel)
   }
 }
 

@@ -101,7 +101,7 @@ async function search(query, provider = 'yt', options = {}) {
     const isHttpAddon = sources.addons.keyOfProvider(provider) &&
       sources.addons.searchable(getDB()).some(addon =>
         addon.provider === provider && addon.kind !== 'mornye')
-    const addonTimeoutMs = options?.automatic === true && isHttpAddon ? 3000 : undefined
+    const addonTimeoutMs = options?.automatic === true && isHttpAddon ? 6000 : undefined
     const startedAt = Date.now()
     const onDiagnostic = isHttpAddon ? ({ event, ...details }) => {
       log.info(`[online-addon-search] ${JSON.stringify({ provider, event, ...details })}`)
@@ -420,7 +420,7 @@ function registerOnlineHandlers(ipcMain) {
       if (key && sources.addons.packageService(getDB()).find(key)) return require('../mornye/media').prepare(getDB(), key, id, { force: !!force })
       if (provider === 'yt') await accountSession.credentials()
       // Bound the actual HTTP request, not only the renderer's Promise.race.
-      const addonTimeoutMs = key && options?.automatic === true ? 3000 : undefined
+      const addonTimeoutMs = key && options?.automatic === true ? 6000 : undefined
       const stream = await sources.resolveStream(provider, id, { ...streamOptions(), force: !!force, addonTimeoutMs,
         onDiagnostic: ({ event, ...details }) => logAddonStream(diagnostic, event, details),
       })
