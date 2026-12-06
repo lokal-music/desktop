@@ -1432,11 +1432,27 @@ function registerScannerHandlers(ipcMain) {
     }
     return { success: false, error: result?.error || 'Could not index file' }
   })
+  // Settings asks for this every time it opens. A blocking existsSync per track
+  // froze the whole app for large libraries on network shares, so the files are
+  // checked asynchronously, a few at a time, and a request made while a check is
+  // running shares it.
+  let missingTracksCheck = null
   ipcMain.handle('scanner:getMissingTracks', () => {
+    if (missingTracksCheck) return missingTracksCheck
     const db = getDB()
-    return db.prepare("SELECT id, title, artist, album, duration, source_ref, file_path FROM tracks WHERE file_path NOT LIKE 'ghost://%' AND file_path IS NOT NULL").all()
-      .filter(track => !fs.existsSync(track.file_path))
-      .map(track => ({ ...track, missing: true }))
+    const rows = db.prepare("SELECT id, title, artist, album, duration, source_ref, file_path FROM tracks WHERE file_path NOT LIKE 'ghost://%' AND file_path IS NOT NULL").all()
+    const missing = new Array(rows.length).fill(false)
+    let next = 0
+    const worker = async () => {
+      while (next < rows.length) {
+        const i = next++
+        try { await require('fs').promises.access(rows[i].file_path) } catch { missing[i] = true }
+      }
+    }
+    missingTracksCheck = Promise.all(Array.from({ length: Math.min(3, rows.length) }, worker))
+      .then(() => rows.filter((_, i) => missing[i]).map(track => ({ ...track, missing: true })))
+      .finally(() => { missingTracksCheck = null })
+    return missingTracksCheck
   })
   ipcMain.handle('scanner:getTracks', (_, opts = {}) => {
     const db = getDB()
