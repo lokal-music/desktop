@@ -5,10 +5,11 @@ import { createRecommendationSession } from '../src/recommendationSession.js'
 const candidates = Array.from({ length: 40 }, (_, i) => ({ id: `local-${i}`, title: `Song ${i}`, artist: 'Artist', file_path: `/music/${i}.flac` }))
 function mock() {
   const pages = []
-  let settings = { lastfm_username: 'listener', lastfm_enabled: '1' }
+  let settings = { recommendation_source: 'lastfm', lastfm_username: 'listener', lastfm_enabled: '1' }
   const client = {
     getSettings: async () => settings,
     lastfmDiscovery: async (page, force) => { pages.push({ page, force }); return { candidates, quickPicks: candidates.slice(0, 12), history: [], artists: [], albums: [], freshFinds: candidates.slice(0, 30) } },
+    listenbrainzDiscovery: async (page, force) => { pages.push({ source: 'listenbrainz', page, force }); return { candidates, mixes: [], quickPicks: [], history: [], artists: [], albums: [], freshFinds: candidates.slice(0, 30) } },
     onlineProviders: async () => [{ id: 'yt' }],
   }
   return { client, pages, setSettings: next => { settings = next } }
@@ -79,10 +80,10 @@ test('unrelated settings preserve shelves; account changes refresh shelves but r
   await session.ensure()
   await session.generate(24)
   const data = session.getSnapshot().data
-  setSettings({ lastfm_username: 'listener', lastfm_enabled: '1', theme: 'light', playback_search_order: '["sc","yt"]' })
+  setSettings({ recommendation_source: 'lastfm', lastfm_username: 'listener', lastfm_enabled: '1', theme: 'light', playback_search_order: '["sc","yt"]' })
   await session.ensure()
   assert.equal(session.getSnapshot().data, data)
-  setSettings({ lastfm_username: 'other', lastfm_enabled: '1' })
+  setSettings({ recommendation_source: 'lastfm', lastfm_username: 'other', lastfm_enabled: '1' })
   await session.ensure()
   assert.equal(session.getSnapshot().mix.tracks.length, 24)
   assert.equal(pages.at(-1).page, 0)
@@ -108,7 +109,7 @@ test('Mix survives a fresh app session, provider/account changes, and failed reg
   await first.generate(24)
   const mix = structuredClone(first.getSnapshot().mix)
   const reopened = createRecommendationSession(client, { profile: 'listener', storage })
-  setSettings({ lastfm_username: 'changed-account', lastfm_enabled: '1' })
+  setSettings({ recommendation_source: 'lastfm', lastfm_username: 'changed-account', lastfm_enabled: '1' })
   await reopened.ensure()
   await reopened.refresh()
   assert.deepEqual(reopened.getSnapshot().mix, mix)
@@ -117,4 +118,20 @@ test('Mix survives a fresh app session, provider/account changes, and failed reg
   assert.deepEqual(reopened.getSnapshot().mix, mix)
   assert.deepEqual(createRecommendationSession(client, { profile: 'listener', storage }).getSnapshot().mix, mix)
   assert.deepEqual(createRecommendationSession(client, { profile: 'another-listener', storage }).getSnapshot().mix.tracks, [])
+})
+
+test('defaults Discovery source to ListenBrainz and propagates Last.fm proRequired flag', async () => {
+  const { client, pages, setSettings } = mock()
+  setSettings({ listenbrainz_username: 'lbuser', listenbrainz_enabled: '1', listenbrainz_token: 'tok' })
+  const session = createRecommendationSession(client)
+  await session.ensure()
+  assert.equal(session.getSnapshot().source, 'listenbrainz')
+  assert.equal(pages[0].source, 'listenbrainz')
+
+  client.lastfmDiscovery = async () => ({ error: 'Last.fm Pro required', proRequired: true })
+  setSettings({ recommendation_source: 'lastfm', lastfm_username: 'listener', lastfm_enabled: '1' })
+  await session.ensure()
+  assert.equal(session.getSnapshot().source, 'lastfm')
+  assert.equal(session.getSnapshot().proRequired, true)
+  assert.match(session.getSnapshot().error, /Pro/)
 })

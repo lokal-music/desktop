@@ -381,7 +381,7 @@ export const api = {
   },
   saveSettings: (s) => Promise.resolve(isE() ? el().saveSettings(s) : apiFetch('/settings', { method:'PUT', body:s })).then(r => {
     if (!r?.error && Object.prototype.hasOwnProperty.call(s || {}, 'yt_cookie_header')) clearYoutubeAccountStatus()
-    if (!r?.error && s && typeof window !== 'undefined' && ['yt_cookie_header', 'yt_account_session', 'yt_account_revision', 'lastfm_api_key', 'lastfm_username', 'lastfm_enabled', 'recommendation_source', 'spotify_sp_dc'].some(key => Object.prototype.hasOwnProperty.call(s, key))) {
+    if (!r?.error && s && typeof window !== 'undefined' && ['yt_cookie_header', 'yt_account_session', 'yt_account_revision', 'lastfm_api_key', 'lastfm_username', 'lastfm_enabled', 'listenbrainz_username', 'listenbrainz_enabled', 'listenbrainz_token', 'recommendation_source', 'spotify_sp_dc'].some(key => Object.prototype.hasOwnProperty.call(s, key))) {
       window.dispatchEvent(new Event('lokal:recommendation-access-changed'))
     }
     // Only what was actually saved goes into the snapshot.
@@ -707,11 +707,20 @@ export const api = {
   lastfmSetLoved: (artist, track, loved) => isE() ? el().lastfmSetLoved(artist, track, loved) : apiFetch('/lastfm/loved', { method:'POST', body:{ artist, track, loved } }),
   lastfmSyncLikes: (uid, page) => isE() ? el().lastfmSyncLikes(uid || 'guest', page) : apiFetch('/lastfm/sync-likes', { method:'POST', body:{ userId: uid || 'guest', page } }),
   listenbrainzStatus: () => isE() ? el().listenbrainzStatus() : apiFetch('/listenbrainz/status'),
-  listenbrainzConnect: (token) => isE() ? el().listenbrainzConnect(token) : apiFetch('/listenbrainz/connect', { method: 'POST', body: { token } }),
-  listenbrainzDisconnect: () => isE() ? el().listenbrainzDisconnect() : apiFetch('/listenbrainz/disconnect', { method: 'POST' }),
+  listenbrainzConnect: (token) => Promise.resolve(isE() ? el().listenbrainzConnect(token) : apiFetch('/listenbrainz/connect', { method: 'POST', body: { token } })).then(r => {
+    if (r?.ok && typeof window !== 'undefined') window.dispatchEvent(new Event('lokal:recommendation-access-changed'))
+    return r
+  }),
+  listenbrainzDisconnect: () => Promise.resolve(isE() ? el().listenbrainzDisconnect() : apiFetch('/listenbrainz/disconnect', { method: 'POST' })).then(r => {
+    if (r?.ok && typeof window !== 'undefined') window.dispatchEvent(new Event('lokal:recommendation-access-changed'))
+    return r
+  }),
   listenbrainzSetEnabled: (enabled) => isE() ? el().listenbrainzSetEnabled(enabled) : apiFetch('/listenbrainz/enabled', { method: 'POST', body: { enabled } }),
   listenbrainzNowPlaying: (track) => isE() ? el().listenbrainzNowPlaying(track) : apiFetch('/listenbrainz/now-playing', { method: 'POST', body: { track } }),
   listenbrainzSubmit: (track, listenedAt) => isE() ? el().listenbrainzSubmit(track, listenedAt) : apiFetch('/listenbrainz/submit', { method: 'POST', body: { track, listenedAt } }),
+  listenbrainzDiscovery: (page = 0, force = false) => isE() ? el().listenbrainzDiscovery(page, force) : apiFetch(`/listenbrainz/discovery?page=${encodeURIComponent(page)}&force=${force ? '1' : '0'}`),
+  listenbrainzRadio: (artist, title = '', limit = 30) => isE() ? el().listenbrainzRadio(artist, title, limit) : apiFetch(`/listenbrainz/radio?${new URLSearchParams({ artist: artist || '', ...(title ? { title } : {}), limit: String(limit) })}`),
+  freeSimilarMusic: (artist, title = '', mode = 'track', limit = 30) => isE() ? el().freeSimilarMusic(artist, title, mode, limit) : apiFetch(`/listenbrainz/similar?${new URLSearchParams({ artist: artist || '', ...(title ? { title } : {}), mode: mode || 'track', limit: String(limit) })}`),
   lastfmUpdateNowPlaying: (artist, track, album, duration) => isE() ? el().lastfmUpdateNowPlaying(artist, track, album, duration) : apiFetch('/lastfm/update-now-playing', { method:'POST', body:{artist, track, album, duration} }),
   onLastfmAuthToken: (fn) => {
     if (isE() && typeof el().onLastfmAuthToken === 'function') {

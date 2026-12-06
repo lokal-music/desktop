@@ -16,12 +16,43 @@ const albumName = (value, station) => {
 }
 
 export function radioAlbumFromLastfm(info, station) {
+  if (info?.proRequired || info?.error) return null
   const track = info?.track || null
   const title = String(track?.name || '').trim()
   const artist = typeof track?.artist === 'string' ? track.artist : track?.artist?.name
   if (!track || titleKey(title) !== titleKey(station?.title) ||
       normalize(artist) !== normalize(station?.artist)) return null
   return albumName(typeof track.album === 'string' ? track.album : track.album?.title, station)
+}
+
+export function radioAlbumFromItunes(payload, station) {
+  const results = Array.isArray(payload?.results) ? payload.results : []
+  for (const item of results) {
+    if (titleKey(item?.trackName) !== titleKey(station?.title)) continue
+    if (normalize(item?.artistName) !== normalize(station?.artist)) continue
+    const found = albumName(item?.collectionName, station)
+    if (found) return found
+  }
+  return null
+}
+
+async function lookupItunesAlbum(station, fetchImpl) {
+  if (typeof fetchImpl !== 'function') return null
+  const term = `${station.artist} ${station.title}`.trim()
+  if (!term) return null
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 5000)
+  try {
+    const url = `https://itunes.apple.com/search?${new URLSearchParams({ term, entity: 'song', limit: '5' })}`
+    const res = await fetchImpl(url, { headers: { Accept: 'application/json' }, signal: controller.signal })
+    if (!res?.ok) return null
+    const json = await res.json().catch(() => null)
+    return radioAlbumFromItunes(json, station)
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /**
@@ -32,6 +63,7 @@ export function radioAlbumFromLastfm(info, station) {
 export async function navigateToRadioAlbum(nav, station, {
   client = api,
   resolve = resolveStationSong,
+  fetchImpl = globalThis.fetch,
 } = {}) {
   if (!nav || !station?.song_key || !station?.title || !station?.artist) return false
 
@@ -53,15 +85,18 @@ export async function navigateToRadioAlbum(nav, station, {
   }
 
   let album = broadcastAlbum
+  if (!album) {
+    album = await lookupItunesAlbum(station, fetchImpl)
+  }
   if (!album && typeof client.lastfmGetTrackInfo === 'function') {
     try {
       const info = await client.lastfmGetTrackInfo(station.artist, station.title)
       album = radioAlbumFromLastfm(info, station)
-    } catch { /* Last.fm can be disconnected; never guess */ }
+    } catch { /* Last.fm can be disconnected or Pro-gated; never guess */ }
   }
   if (!album) return false
 
-  // A broadcaster or verified Last.fm album title can be looked up by name,
+  // A broadcaster or verified album title can be looked up by name,
   // but never reuse an unrelated stream/provider album ID or station title.
   nav(onlineAlbumPath({ artist: station.artist, album }), {
     state: {

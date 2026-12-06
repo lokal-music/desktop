@@ -15,6 +15,7 @@ test('mobile discovery IDs, defaults and section names match on Desktop', () => 
     'mixes', 'community', 'newReleases', 'trending', 'featuredPlaylists',
     'dailyDiscover', 'fresh', 'quick', 'artists',
   ])
+  assert.deepEqual(DISCOVERY_SHELF_DEFAULTS.listenbrainz, ['mixes', 'albums', 'fresh', 'artists'])
   assert.deepEqual(DISCOVERY_SHELF_DEFAULTS.lastfm, ['albums', 'fresh', 'artists'])
   assert.deepEqual(DISCOVERY_SHELF_DEFAULTS.spotify, ['mixes', 'fresh', 'quick', 'history', 'albums', 'artists'])
   assert.equal(DISCOVERY_SHELF_TITLES.community, 'From the community')

@@ -45,7 +45,9 @@ const mixTitle = (mix) => (mix.type === 'artist' ? `${mix.name} Mix` : mix.name)
 const localMixContext = mix => ({ type: 'mix', name: mixTitle(mix), path: `/home/home/mix-${encodeURIComponent(mix.id)}` })
 const providerMixContext = mix => ({
   type: 'mix', name: mix.title,
-  path: `/discovery/${mix.source === 'spotify' ? 'spotify' : 'youtube'}/playlist/${encodeURIComponent(String(mix.id).replace(/^spotify:playlist:/, ''))}`,
+  path: mix.source === 'listenbrainz'
+    ? `/home/discovery/playlist-listenbrainz-${encodeURIComponent(String(mix.id))}`
+    : `/discovery/${mix.source === 'spotify' ? 'spotify' : 'youtube'}/playlist/${encodeURIComponent(String(mix.id).replace(/^spotify:playlist:/, ''))}`,
 })
 const shelfContext = (source, section) => ({
   type: 'discovery', name: section === 'liked' ? 'YouTube Music Likes' : DISCOVERY_SHELF_TITLES[section],
@@ -200,7 +202,7 @@ function ScrobbleHistory({ entries, resolveTracks, context }) {
   return <div className="space-y-6">{groups.map(group => <section key={group.date}><div className="mb-2 flex items-center gap-2 text-xs font-display uppercase tracking-widest text-muted"><CalendarDays size={14} />{group.date}</div><div className="rounded-xl border border-border bg-elevated p-3"><TrackList tracks={recommendationRows(group.entries)} extraColumns={historyColumns(t)} resolveTracks={resolveTracks} reduceMotion context={context} /></div></section>)}</div>
 }
 
-function RecommendationSections({ data, localArtists, allArtists, source: selectedSource, layout, onEditCategory, loading, error, onRefresh, onSourceChange, onPlay, resolveTracks, getDownloadTrack, onTrackMenu, onRadio, onArtistPlay, onArtistMenu, onAlbumPlay, onAlbumMenu, onProviderMixOpen, onProviderMixPlay, onProviderMixMenu, onSaveFresh, onSaveQuick, saving, onOpenSettings, activeSection, onSection, onOpenShelf }) {
+function RecommendationSections({ data, localArtists, allArtists, source: selectedSource, layout, onEditCategory, loading, error, proRequired, onRefresh, onSourceChange, onPlay, resolveTracks, getDownloadTrack, onTrackMenu, onRadio, onArtistPlay, onArtistMenu, onAlbumPlay, onAlbumMenu, onProviderMixOpen, onProviderMixPlay, onProviderMixMenu, onSaveFresh, onSaveQuick, saving, onOpenSettings, activeSection, onSection, onOpenShelf }) {
   const { t } = useTranslation()
   const source = sourceName(selectedSource)
   const quick = Array.isArray(data?.quickPicks) ? data.quickPicks : []
@@ -284,7 +286,7 @@ function RecommendationSections({ data, localArtists, allArtists, source: select
     )
   }
   const sections = {
-    mixes: ['youtube', 'spotify'].includes(selectedSource) && data ? (
+    mixes: ['listenbrainz', 'youtube', 'spotify'].includes(selectedSource) && data ? (
       <section key="mixes" data-discovery-shelf="mixes">
         {header('mixes', Radio, providerMixes.length)}
         {providerMixes.length ? mixCards(providerMixes, 'mixes')
@@ -336,14 +338,29 @@ function RecommendationSections({ data, localArtists, allArtists, source: select
       </div>
       <div className="flex shrink-0 items-center gap-3">
         <div role="group" aria-label={t('Discovery provider')} className="flex items-center gap-0.5 rounded-lg border border-border bg-card/70 p-0.5">
-          {[['lastfm', 'Last.fm'], ['youtube', 'YouTube Music'], ['spotify', 'Spotify']].map(([id, label]) =>
+          {[['listenbrainz', 'ListenBrainz'], ['youtube', 'YouTube Music'], ['spotify', 'Spotify'], ['lastfm', 'Last.fm']].map(([id, label]) =>
             <button key={id} type="button" aria-pressed={selectedSource === id}
               onClick={() => onSourceChange?.(id)} className={`rounded-md px-2.5 py-1 !text-[11px] transition-colors ${selectedSource === id ? 'bg-accent text-base' : 'text-muted hover:text-white'}`}>{t(label)}</button>)}
         </div>
         <button type="button" onClick={onRefresh} disabled={loading} className="inline-flex items-center gap-1.5 text-xs text-accent hover:text-accent/70 disabled:opacity-50"><RefreshCw size={13} className={loading ? 'animate-spin' : ''} />{t('Refresh')}</button>
       </div>
     </div>
-    {error && <p role="status" className="rounded-xl border border-red-400/25 bg-red-400/10 px-4 py-3 text-sm text-red-200">{t(error)}</p>}
+    {error && (proRequired ? (
+      <div role="status" className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 py-3.5 text-sm text-amber-100 space-y-2">
+        <p className="font-medium text-amber-200">{t('Last.fm Pro required for Discovery')}</p>
+        <p className="text-xs leading-relaxed text-amber-100/90">{t(error)}</p>
+        <div className="flex flex-wrap gap-2 pt-1">
+          <button type="button" onClick={() => onSourceChange?.('listenbrainz')}
+            className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-base hover:bg-accent-dim">
+            {t('Switch to ListenBrainz (Free)')}
+          </button>
+          <button type="button" onClick={() => onSourceChange?.('youtube')}
+            className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-white/85 hover:bg-white/10">
+            {t('YouTube Music')}
+          </button>
+        </div>
+      </div>
+    ) : <p role="status" className="rounded-xl border border-red-400/25 bg-red-400/10 px-4 py-3 text-sm text-red-200">{t(error)}</p>)}
     {!data && (loading
       ? <p className="py-10 text-center text-sm text-muted">{t('Building your {source} recommendations…', { source })}</p>
       : <div className="rounded-xl border border-border bg-elevated p-4"><ProviderConnections compact onOpenSettings={onOpenSettings} /></div>)}
@@ -677,6 +694,9 @@ function HomeContent({ user }) {
     showToast(libraryDownloadMessage(result))
   }
   const loadProviderMix = async mix => {
+    if (mix.source === 'listenbrainz') {
+      return Array.isArray(mix.tracks) ? mix.tracks : []
+    }
     if (mix.source === 'spotify') {
       const result = await api.spotifyPlaylist(mix.id)
       if (result?.error) throw new Error(result.error)
@@ -800,7 +820,7 @@ function HomeContent({ user }) {
     return saveList(key, `${title} - ${today()}`, () => resolveRecommendationTracks(tracks, api, { isCurrent: () => account === accountRef.current }), description)
   }
   const sectionProps = {
-    data: data ? { ...data, artists: visibleArtists(data.artists) } : data, localArtists: visibleArtists(localArtists), allArtists: [...localArtists, ...(discovery?.artists || [])], source: recommendationSource, loading: discoveryLoading, error: discoveryError,
+    data: data ? { ...data, artists: visibleArtists(data.artists) } : data, localArtists: visibleArtists(localArtists), allArtists: [...localArtists, ...(discovery?.artists || [])], source: recommendationSource, loading: discoveryLoading, error: discoveryError, proRequired: sessionState.proRequired,
     layout: shelfLayouts[recommendationSource] || restoreShelfLayout(recommendationSource),
     onEditCategory: event => openMenu(event, [{ label: 'Edit', icon: Pencil, onSelect: () => setShowDiscoveryEditor(true) }]),
     getDownloadTrack: resolveDownloadTrack,
@@ -948,10 +968,23 @@ function HomeContent({ user }) {
   </>
 
   const [, shelfSource, selectedShelf] = tab === 'discovery'
-    ? route.section?.match(/^playlist-(lastfm|spotify|youtube)-([a-zA-Z]+)$/) || [] : []
-  const selectedShelfContext = selectedShelf ? shelfContext(shelfSource, selectedShelf) : null
+    ? route.section?.match(/^playlist-(listenbrainz|lastfm|spotify|youtube)-(.+)$/) || [] : []
+  const selectedListenBrainzMix = shelfSource === 'listenbrainz' && selectedShelf
+    ? (data?.mixes || []).find(mix => String(mix.id) === decodeURIComponent(selectedShelf)) || null
+    : null
+  const selectedShelfContext = selectedListenBrainzMix
+    ? providerMixContext(selectedListenBrainzMix)
+    : selectedShelf && /^[a-zA-Z]+$/.test(selectedShelf)
+      ? shelfContext(shelfSource, selectedShelf)
+      : shelfSource === 'listenbrainz' && selectedShelf
+        ? { type: 'mix', name: location.state?.title || 'ListenBrainz Playlist', path: `/home/discovery/${route.section}` }
+        : null
   const playingShelfQueue = usePlayerStore(state => selectedShelfContext && selectedShelfContext.path === state.playbackContext?.path ? state.queue : null)
-  const currentShelfTracks = selectedShelfContext?.name && shelfSource === recommendationSource ? shelfTracks(selectedShelf) : []
+  const currentShelfTracks = selectedListenBrainzMix
+    ? selectedListenBrainzMix.tracks || []
+    : selectedShelfContext?.name && shelfSource === recommendationSource
+      ? shelfTracks(selectedShelf)
+      : []
   const shelfUnavailable = !data || shelfSource !== recommendationSource
   const selectedShelfTracks = shelfUnavailable ? playingShelfQueue || [] : currentShelfTracks
   useEffect(() => {

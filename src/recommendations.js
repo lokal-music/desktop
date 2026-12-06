@@ -5,7 +5,7 @@ import { AUTOMATIC_HTTP_BUDGET_MS, automaticHttpAddonHealth, isHttpAddonSource }
 
 export const recommendationKey = value => String(value || '').normalize('NFKD').replace(/(\p{Script=Latin})\p{M}+/gu, '$1').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()
 export const songKey = track => `${recommendationKey(track?.artist)}\0${recommendationKey(track?.title)}`
-export const sourceName = source => source === 'youtube' ? 'YouTube Music' : source === 'spotify' ? 'Spotify' : 'Last.fm'
+export const sourceName = source => source === 'listenbrainz' ? 'ListenBrainz' : source === 'youtube' ? 'YouTube Music' : source === 'spotify' ? 'Spotify' : 'Last.fm'
 
 export async function mapLimited(items, callback, concurrency = 4) {
   const out = new Array(items.length)
@@ -581,6 +581,7 @@ async function loadSpotifyPage(page, client, force) {
 }
 
 export async function loadRecommendationPage(source, page = 0, client = api, { force = false } = {}) {
+  if (source === 'listenbrainz') return client.listenbrainzDiscovery(page, force)
   if (source === 'spotify') return loadSpotifyPage(page, client, force)
   if (source !== 'youtube') return client.lastfmDiscovery(page, force)
   const account = await client.youtubeAccount(true)

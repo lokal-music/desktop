@@ -52,9 +52,16 @@ async function lastfmCall(method, params, apiKey, apiSecret, sessionKey) {
       res.on('end', () => {
         clearTimeout(timer)
         try {
-          resolve(JSON.parse(data))
+          const parsed = JSON.parse(data)
+          if (parsed && typeof parsed === 'object' && (parsed.error || res.statusCode >= 400)) {
+            parsed.httpStatus = res.statusCode
+            if (scrobbler.isLastfmProError(res.statusCode, parsed)) parsed.proRequired = true
+          }
+          resolve(parsed)
         } catch {
-          resolve({ error: 'Failed to parse response' })
+          const fallback = { error: res.statusCode === 403 ? 33 : 'Failed to parse response', httpStatus: res.statusCode }
+          if (scrobbler.isLastfmProError(res.statusCode, fallback)) fallback.proRequired = true
+          resolve(fallback)
         }
       })
     })
@@ -105,12 +112,21 @@ router.post('/connect', async (req, res) => {
     }
   }
   
-  
-  const result = await lastfmCall('artist.getInfo', { artist: 'Radiohead' }, apiKey, null, null)
-  if (result.error) {
-    return res.status(400).json({ error: result.message || 'Invalid API key' })
+  // Dec 1, 2026 Last.fm API policy: artist.getInfo requires Last.fm Pro.
+  // Validate with auth.getToken (one of the 4 free scrobbling-exempt methods)
+  // when a shared secret is provided; otherwise save without probing a Pro endpoint.
+  if (apiSecret) {
+    try {
+      const result = await lastfmCall('auth.getToken', {}, apiKey, apiSecret, null)
+      if (result?.error || !result?.token) {
+        return res.status(400).json({ error: result?.message || 'Invalid API key or shared secret' })
+      }
+      return res.json({ success: true, message: 'API key valid' })
+    } catch {
+      return res.status(500).json({ error: 'Connection failed' })
+    }
   }
-  res.json({ success: true, message: 'API key valid' })
+  res.json({ success: true, message: 'API key saved' })
 })
 
 router.get('/callback', (req, res) => {
@@ -145,6 +161,9 @@ router.get('/artist/:artist', async (req, res) => {
   if (!apiKey) return res.status(400).json({ error: 'API key not configured' })
   
   const result = await lastfmCall('artist.getInfo', { artist: req.params.artist }, apiKey, null, null)
+  if (scrobbler.isLastfmProError(result?.httpStatus, result)) {
+    return res.json({ ...result, error: scrobbler.LASTFM_PRO_DISCOVERY_MESSAGE, proRequired: true })
+  }
   res.json(result)
 })
 
@@ -158,6 +177,9 @@ router.get('/track', async (req, res) => {
   if (!artist || !track) return res.status(400).json({ error: 'artist and track required' })
   
   const result = await lastfmCall('track.getInfo', { artist, track }, apiKey, null, null)
+  if (scrobbler.isLastfmProError(result?.httpStatus, result)) {
+    return res.json({ ...result, error: scrobbler.LASTFM_PRO_DISCOVERY_MESSAGE, proRequired: true })
+  }
   res.json(result)
 })
 
@@ -169,6 +191,9 @@ router.get('/similar/:artist', async (req, res) => {
   
   const limit = req.query.limit || 5
   const result = await lastfmCall('artist.getSimilar', { artist: req.params.artist, limit: limit.toString() }, apiKey, null, null)
+  if (scrobbler.isLastfmProError(result?.httpStatus, result)) {
+    return res.json({ ...result, error: scrobbler.LASTFM_PRO_DISCOVERY_MESSAGE, proRequired: true })
+  }
   res.json(result)
 })
 
@@ -244,6 +269,9 @@ async function similarMusic(artist, track, limit = 24) {
   const result = await lastfmCall(trackName ? 'track.getSimilar' : 'artist.getSimilar', trackName
     ? { artist: artistName, track: trackName, limit: String(normalizedLimit) }
     : { artist: artistName, limit: String(normalizedLimit) }, saved.lastfm_api_key, null)
+  if (scrobbler.isLastfmProError(result?.httpStatus, result)) {
+    return { error: scrobbler.LASTFM_PRO_DISCOVERY_MESSAGE, proRequired: true }
+  }
   if (result?.error) return { error: result.message || result.error || 'Last.fm similar music failed.' }
   return trackName
     ? { tracks: asArray(result?.similartracks?.track).map(normalizeTrack).filter(item => item.title && item.artist) }
@@ -259,6 +287,9 @@ async function lovedTracks(startPage = 1) {
   let page = firstPage
   while (page <= endPage) {
     const result = await lastfmCall('user.getLovedTracks', { user: saved.lastfm_username, limit: '200', page: String(page) }, saved.lastfm_api_key, null)
+    if (scrobbler.isLastfmProError(result?.httpStatus, result)) {
+      return { ok: false, proRequired: true, error: scrobbler.LASTFM_PRO_LOVED_MESSAGE }
+    }
     if (result?.error) return { error: result.message || 'Could not load Last.fm loved tracks.' }
     const current = asArray(result?.lovedtracks?.track).map(normalizeTrack).filter(track => track.title && track.artist)
     tracks.push(...current)
@@ -273,7 +304,11 @@ async function lovedTracks(startPage = 1) {
 async function setLoved(artist, track, loved) {
   const saved = settings()
   if (saved.lastfm_enabled === '0' || !saved.lastfm_api_key || !saved.lastfm_api_secret || !saved.lastfm_session_key) return { skipped: true }
-  return lastfmCall(loved ? 'track.love' : 'track.unlove', { artist: getPrimaryLastfmArtist(artist), track, sk: saved.lastfm_session_key }, saved.lastfm_api_key, saved.lastfm_api_secret)
+  const result = await lastfmCall(loved ? 'track.love' : 'track.unlove', { artist: getPrimaryLastfmArtist(artist), track, sk: saved.lastfm_session_key }, saved.lastfm_api_key, saved.lastfm_api_secret)
+  if (scrobbler.isLastfmProError(result?.httpStatus, result)) {
+    return { ok: false, proRequired: true, error: scrobbler.LASTFM_PRO_LOVED_MESSAGE }
+  }
+  return result
 }
 
 router.get('/discovery', async (req, res) => res.json(await discovery(req.query?.page, req.query?.force === '1').catch(e => ({ error: e.message }))))

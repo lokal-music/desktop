@@ -70,7 +70,9 @@ test('artist radio announces each similar artist\'s songs as they come', async (
 })
 
 test('an empty radio says why', () => {
-  assert.match(emptyRadioMessage({ artist: 'Seed', type: 'artist' }), /Last\.fm/)
+  const artistMsg = emptyRadioMessage({ artist: 'Seed', type: 'artist' })
+  assert.doesNotMatch(artistMsg, /Last\.fm/)
+  assert.match(artistMsg, /playback sources/)
   assert.match(emptyRadioMessage({ artist: 'Seed', title: 'Song' }), /playback sources/)
 })
 

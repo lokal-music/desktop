@@ -2076,14 +2076,7 @@ activeCategory === 'data' ? usersTried
 
       {inCategory('integrations') && (
       <Section title={t("Scrobbling")}>
-        <Row label={t('Last.fm')} desc={lastfmConnected ? '' : t('Sign in to Last.fm in Account Connections first.')}>
-          <button disabled={!lastfmConnected} aria-pressed={lastfmConnected && settings.lastfm_scrobbling === '1'}
-            onClick={() => set('lastfm_scrobbling', settings.lastfm_scrobbling === '1' ? '0' : '1')}
-            className={`px-4 py-1.5 rounded-lg text-xs font-display uppercase tracking-wider border transition-colors disabled:opacity-40 ${lastfmConnected && settings.lastfm_scrobbling === '1' ? 'bg-accent/20 border-accent/50 text-accent' : 'border-border text-muted hover:text-white'}`}>
-            {lastfmConnected && settings.lastfm_scrobbling === '1' ? t('On') : t('Off')}
-          </button>
-        </Row>
-        <Row label={t('ListenBrainz')} desc={lbStatus?.connected ? (lbStatus.queued ? `${lbStatus.queued} ${t(lbStatus.queued === 1 ? 'listen' : 'listens')} ${t('waiting to be sent')}` : '') : t('Sign in to ListenBrainz in Account Connections first.')}>
+        <Row label={t('ListenBrainz')} desc={lbStatus?.connected ? (lbStatus.queued ? `${lbStatus.queued} ${t(lbStatus.queued === 1 ? 'listen' : 'listens')} ${t('waiting to be sent')}` : t('Free & open — scrobbling, Discovery, and Daily/Weekly playlists (no API key needed).')) : t('Sign in to ListenBrainz in Account Connections first — free, open, no API key needed.')}>
           <button disabled={!lbStatus?.connected} aria-pressed={!!(lbStatus?.connected && lbStatus.enabled)}
             onClick={async () => {
               // Keep the current state if the change didn't go through.
@@ -2092,6 +2085,13 @@ activeCategory === 'data' ? usersTried
             }}
             className={`px-4 py-1.5 rounded-lg text-xs font-display uppercase tracking-wider border transition-colors disabled:opacity-40 ${!!(lbStatus?.connected && lbStatus.enabled) ? 'bg-accent/20 border-accent/50 text-accent' : 'border-border text-muted hover:text-white'}`}>
             {!!(lbStatus?.connected && lbStatus.enabled) ? t('On') : t('Off')}
+          </button>
+        </Row>
+        <Row label={t('Last.fm')} desc={lastfmConnected ? t('Existing keys scrobble free; new API keys, Discovery & Loved Tracks require Last.fm Pro.') : t('Sign in to Last.fm in Account Connections first. Existing keys scrobble free; new keys & Discovery require Last.fm Pro.')}>
+          <button disabled={!lastfmConnected} aria-pressed={lastfmConnected && settings.lastfm_scrobbling === '1'}
+            onClick={() => set('lastfm_scrobbling', settings.lastfm_scrobbling === '1' ? '0' : '1')}
+            className={`px-4 py-1.5 rounded-lg text-xs font-display uppercase tracking-wider border transition-colors disabled:opacity-40 ${lastfmConnected && settings.lastfm_scrobbling === '1' ? 'bg-accent/20 border-accent/50 text-accent' : 'border-border text-muted hover:text-white'}`}>
+            {lastfmConnected && settings.lastfm_scrobbling === '1' ? t('On') : t('Off')}
           </button>
         </Row>
       </Section>

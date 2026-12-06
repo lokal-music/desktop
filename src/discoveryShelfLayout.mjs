@@ -14,6 +14,7 @@ export const DISCOVERY_SHELF_TITLES = Object.freeze({
   artists: 'Artists For You',
 })
 export const DISCOVERY_SHELF_DEFAULTS = Object.freeze({
+  listenbrainz: ['mixes', 'albums', 'fresh', 'artists'],
   youtube: ['mixes', 'community', 'newReleases', 'trending', 'featuredPlaylists', 'dailyDiscover', 'fresh', 'quick', 'artists'],
   lastfm: ['albums', 'fresh', 'artists'],
   spotify: ['mixes', 'fresh', 'quick', 'history', 'albums', 'artists'],

@@ -177,7 +177,7 @@ export async function loadOnlineAlbum({ artist, album, albumId, artwork, provide
     const fromAddon = await loadAddonAlbum({ artist, album, provider, sourceAlbumId, anchor }, client).catch(() => null)
     if (fromAddon) return { tracks: fromAddon.tracks, error: '', provider: fromAddon.provider, artwork: fromAddon.artwork, title: fromAddon.title, artist: fromAddon.artist }
   }
-  // The catalogues first (Last.fm, YouTube Music); then an addon with album
+  // The catalogues first (YouTube Music, then optional Last.fm); then an addon with album
   // pages (the whole album, in order); then a search of the playback sources.
   let result = await loadDiscoveryCatalogue({ type: 'album', artist, album, albumId }, client, { ...options, searchSources: false })
   if (!result.tracks?.length) {
@@ -235,6 +235,7 @@ export async function loadOnlineArtistAlbums(artist, songs = [], client = api, {
   const albums = []
   for (const source of ['youtube', 'lastfm']) {
     const result = await timed(() => client.discoveryCatalogue({ type: 'albums', artist, source }), timeoutMs).catch(() => null)
+    if (result?.proRequired) continue
     if (Array.isArray(result?.albums) && result.albums.length) { albums.push(...result.albums); break }
   }
   for (const song of songs) {

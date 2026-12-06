@@ -8,14 +8,16 @@ const releaseKey = title => recommendationKey(String(title || '').replace(/\s*[(
 /** searchSources: false stops after the catalogues (YouTube Music, Last.fm), before searching the playback sources. */
 export async function loadDiscoveryCatalogue(options, client = api, { isCurrent = () => true, onProgress = () => {}, timeoutMs = 12000, skipSources = [], searchSources = true } = {}) {
   const excluded = new Set(skipSources)
-  // Native artist results include real song IDs, avoiding a second ambiguous search.
-  const sources = options.type === 'artist' || options.source === 'youtube' ? ['youtube', 'lastfm'] : ['lastfm', 'youtube']
+  // Always prefer YouTube Music ahead of Last.fm (Last.fm catalogue endpoints
+  // require Last.fm Pro as of Dec 1, 2026).
+  const sources = ['youtube', 'lastfm']
   for (const source of sources) {
     if (excluded.has(source)) continue
     if (!isCurrent()) return { tracks: [] }
     onProgress(`Loading ${options.type === 'album' ? options.album : options.artist} from ${source === 'youtube' ? 'YouTube Music' : 'Last.fm'}…`)
     const result = await timed(() => client.discoveryCatalogue({ ...options, source }), timeoutMs).catch(() => null)
     if (!isCurrent()) return { tracks: [] }
+    if (result?.proRequired) continue
     const tracks = uniqueSongs(result?.tracks)
     if (tracks.length) return { tracks: options.type === 'artist' ? tracks.slice(0, 24) : tracks, catalogueSource: source }
   }

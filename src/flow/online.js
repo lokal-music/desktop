@@ -17,8 +17,9 @@ import { loadRecommendationPage, resolveRecommendationTracks, songKey, uniqueSon
 
 export const ONLINE_SOURCES = [
   { id: 'library', label: 'Library only' },
-  { id: 'lastfm', label: 'Last.fm' },
+  { id: 'listenbrainz', label: 'ListenBrainz' },
   { id: 'youtube', label: 'YouTube Music' },
+  { id: 'lastfm', label: 'Last.fm' },
 ]
 
 const MAX_PAGES = 6 // pages read per session before the source counts as dry
@@ -210,10 +211,25 @@ export function moodSeeds(pool, { mood, fits, favour, count = SEEDS_PER_ASK, ran
   return picked
 }
 
-/** Songs like `seed`, from the source: Last.fm's similar tracks, or YouTube Music's radio for it. */
+/** Songs like `seed`, from the source: ListenBrainz Radio / free similar music, YouTube Music's radio, or Last.fm's similar tracks. */
 async function similarTo(source, seed, client) {
+  if (source === 'listenbrainz') {
+    if (typeof client.freeSimilarMusic === 'function') {
+      const result = await Promise.resolve(client.freeSimilarMusic(seed.artist, seed.title, 'track', 30)).catch(() => null)
+      if (Array.isArray(result?.tracks) && result.tracks.length) return result.tracks
+    }
+    if (typeof client.listenbrainzRadio === 'function') {
+      const result = await Promise.resolve(client.listenbrainzRadio(seed.artist, seed.title, 30)).catch(() => null)
+      if (Array.isArray(result?.tracks) && result.tracks.length) return result.tracks
+    }
+    return []
+  }
   if (source === 'lastfm') {
     const result = await Promise.resolve(client.lastfmSimilar(seed.artist, seed.title, 30)).catch(() => null)
+    if (result?.proRequired && typeof client.freeSimilarMusic === 'function') {
+      const fallback = await Promise.resolve(client.freeSimilarMusic(seed.artist, seed.title, 'track', 30)).catch(() => null)
+      return Array.isArray(fallback?.tracks) ? fallback.tracks : []
+    }
     if (result?.error) throw new Error(result.error)
     return Array.isArray(result?.tracks) ? result.tracks : []
   }

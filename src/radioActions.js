@@ -91,17 +91,35 @@ export async function buildRadio(seed, userId, client = api, { onTracks, isCurre
   }
   if (found.length && list().length) onTracks?.(list())
   // Recommendation identity is independent of where the resulting songs play.
-  // YouTube Music's radio and Last.fm are asked at the same time.
-  const [radio, similar] = await Promise.all([
+  // YouTube Music's radio, free similar music (ListenBrainz Radio + Deezer),
+  // and optional Last.fm similar results are asked at the same time.
+  const [radio, freeSimilar, similar] = await Promise.all([
     youtubeRadioSeed(seed, mode, client).then(videoId => videoId ? timed(() => client.youtubeRadio(videoId)).catch(() => []) : []),
-    timed(() => client.lastfmSimilar(seed.artist, mode === 'track' ? seed.title : null, 32)).catch(() => null),
+    typeof client.freeSimilarMusic === 'function'
+      ? timed(() => client.freeSimilarMusic(seed.artist, mode === 'track' ? seed.title : '', mode, 32)).catch(() => null)
+      : Promise.resolve(null),
+    typeof client.lastfmSimilar === 'function'
+      ? timed(() => client.lastfmSimilar(seed.artist, mode === 'track' ? seed.title : null, 32)).catch(() => null)
+      : Promise.resolve(null),
   ])
   if (!isCurrent()) return []
-  const similarTracks = mode === 'track' && Array.isArray(similar?.tracks) ? similar.tracks : []
-  const similarArtists = mode !== 'track' && Array.isArray(similar?.artists)
-    ? similar.artists.map(artist => artist.name).filter(Boolean)
+  const lastfmOk = similar && !similar.proRequired && !similar.error
+  const freeTracks = Array.isArray(freeSimilar?.tracks) ? freeSimilar.tracks : []
+  const similarTracks = mode === 'track' && lastfmOk && Array.isArray(similar?.tracks) ? similar.tracks : []
+  const freeArtists = mode !== 'track' && Array.isArray(freeSimilar?.artists)
+    ? freeSimilar.artists.map(artist => artist?.name).filter(Boolean)
     : []
-  const candidates = [...(Array.isArray(radio) ? radio : []), ...similarTracks]
+  const lastfmArtists = mode !== 'track' && lastfmOk && Array.isArray(similar?.artists)
+    ? similar.artists.map(artist => artist?.name).filter(Boolean)
+    : []
+  const seenArtists = new Set()
+  const similarArtists = [...freeArtists, ...lastfmArtists].filter(name => {
+    const k = recommendationKey(name)
+    if (!k || seenArtists.has(k)) return false
+    seenArtists.add(k)
+    return true
+  })
+  const candidates = [...(Array.isArray(radio) ? radio : []), ...freeTracks, ...similarTracks]
   if (candidates.length || similarArtists.length) {
     const sources = await playbackSources(client).catch(() => [])
     // Each song is announced as soon as it's found (four looked up at a time),
@@ -115,8 +133,8 @@ export async function buildRadio(seed, userId, client = api, { onTracks, isCurre
     }
   }
 
-  // All recommendations here come from YouTube Music radio or Last.fm
-  // similar results. The local library is only the optional seed.
+  // Recommendations come from YouTube Music radio, ListenBrainz Radio / Deezer
+  // related artists, or optional Last.fm similar results.
   return isCurrent() ? list() : []
 }
 
@@ -124,7 +142,7 @@ export async function buildRadio(seed, userId, client = api, { onTracks, isCurre
 export function emptyRadioMessage(seed) {
   const artistRadio = seed?.type === 'artist' || !seed?.title
   return artistRadio
-    ? "Couldn't find songs for this radio. Artist radio uses Last.fm's similar artists: is Last.fm connected (Settings > Integrations)?"
+    ? "Couldn't find songs for this artist radio: no similar artists or songs could be found on your playback sources."
     : "Couldn't find songs for this radio: no similar songs could be found on your playback sources."
 }
 

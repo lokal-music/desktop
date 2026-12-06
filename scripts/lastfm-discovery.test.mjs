@@ -138,3 +138,29 @@ test('uncatalogued scrobbles still produce discovery from related artist catalog
   assert.ok(result.candidates.some(track => track.artist === 'Related Artist'))
   assert.ok(!result.warnings.some(message => message.includes('Track not found')))
 })
+
+test('Last.fm Dec 2026 Pro error 33 returns structured proRequired error in discovery and catalogue', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { default: scrobbler } = await import('../electron/lastfmScrobbler.js')
+  const { default: catalogue } = await import('../electron/discoveryCatalogue.js')
+
+  assert.equal(scrobbler.isLastfmProError(403, { error: 33, message: 'API key must have an active Pro subscription to call this method' }), true)
+  assert.equal(scrobbler.isLastfmProError({ error: 33 }), true)
+  assert.equal(scrobbler.isLastfmProError(403, {}), true)
+  assert.equal(scrobbler.isLastfmProError(200, { message: 'This method requires an active Last.fm Pro subscription' }), true)
+  assert.equal(scrobbler.isLastfmProError(200, { error: 29, message: 'Rate limit exceeded' }), false)
+
+  const proReject = async () => ({ error: 33, httpStatus: 403, message: 'API key must have an active Pro subscription to call this method' })
+  const disc = await loadLastfmDiscovery(settings, proReject, { now })
+  assert.equal(disc.proRequired, true)
+  assert.match(disc.error, /Last\.fm Pro/i)
+  assert.match(disc.error, /ListenBrainz/i)
+
+  const cat = await catalogue.lastfmCatalogue(settings, proReject, { type: 'album', artist: 'Radiohead', album: 'OK Computer' })
+  assert.equal(cat.proRequired, true)
+  assert.match(cat.error, /Last\.fm Pro/i)
+
+  const serverRoute = readFileSync(new URL('../server/routes/lastfm.js', import.meta.url), 'utf8')
+  assert.ok(serverRoute.includes("lastfmCall('auth.getToken'"), 'POST /connect should validate with free auth.getToken')
+  assert.ok(!serverRoute.includes("artist: 'Radiohead'"), 'POST /connect must not probe Pro-gated artist.getInfo')
+})

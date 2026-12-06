@@ -22,7 +22,7 @@ export function createRecommendationSession(client = api, { profile = 'guest', s
   let savedMix
   try { savedMix = JSON.parse(storage?.getItem(storageKey) || 'null') } catch {}
   const restoredMix = savedMix?.version === 1 && Array.isArray(savedMix.mix?.tracks) && [24, 32, 40].includes(savedMix.mix.tracks.length) ? savedMix.mix : null
-  let state = { account: '', source: 'lastfm', data: null, error: '', loading: false, started: false, mix: restoredMix || { size: 32, tracks: [] }, mixError: '', generating: false, tab: 'home' }
+  let state = { account: '', source: 'listenbrainz', data: null, error: '', proRequired: false, loading: false, started: false, mix: restoredMix || { size: 32, tracks: [] }, mixError: '', generating: false, tab: 'home' }
   const saveMix = () => { try { storage?.setItem(storageKey, JSON.stringify({ version: 1, mix: state.mix })) } catch {} }
   const listeners = new Set()
   let generation = 0
@@ -35,15 +35,28 @@ export function createRecommendationSession(client = api, { profile = 'guest', s
   let settingsJob = null
   const update = patch => { state = { ...state, ...patch }; listeners.forEach(listener => listener()) }
   const configure = settings => {
-    const source = ['youtube', 'spotify'].includes(settings.recommendation_source) ? settings.recommendation_source : 'lastfm'
-    const account = JSON.stringify([source, source === 'lastfm' ? settings.lastfm_username || '' : source === 'spotify' ? settings.spotify_sp_dc || '' : `${settings.yt_cookie_header || ''}:${settings.yt_account_session || ''}:${settings.yt_account_revision || ''}`, settings.lastfm_enabled, source === 'lastfm' ? settings.lastfm_api_key || '' : ''])
+    const source = ['listenbrainz', 'youtube', 'spotify', 'lastfm'].includes(settings.recommendation_source)
+      ? settings.recommendation_source
+      : 'listenbrainz'
+    const account = JSON.stringify([
+      source,
+      source === 'listenbrainz'
+        ? `${settings.listenbrainz_username || ''}:${settings.listenbrainz_enabled || ''}:${settings.listenbrainz_token ? '1' : ''}`
+        : source === 'lastfm'
+          ? settings.lastfm_username || ''
+          : source === 'spotify'
+            ? settings.spotify_sp_dc || ''
+            : `${settings.yt_cookie_header || ''}:${settings.yt_account_session || ''}:${settings.yt_account_revision || ''}`,
+      source === 'lastfm' ? settings.lastfm_enabled : '',
+      source === 'lastfm' ? settings.lastfm_api_key || '' : '',
+    ])
     if (state.account === account) return false
     generation++
     discoveryPage = 0
     mixPage = 0
     discoveryJob = null
     mixJob = null
-    update({ account, source, data: null, error: '', loading: false, started: false, mixError: '', generating: false })
+    update({ account, source, data: null, error: '', proRequired: false, loading: false, started: false, mixError: '', generating: false })
     return true
   }
   const enrich = async (data, isCurrent, commit) => {
@@ -72,22 +85,26 @@ export function createRecommendationSession(client = api, { profile = 'guest', s
     if (state.started && !force) return Promise.resolve(state.data)
     const version = generation
     const page = force && state.started ? ++discoveryPage : discoveryPage
-    update({ loading: true, error: '', started: true })
+    update({ loading: true, error: '', proRequired: false, started: true })
     const isCurrent = () => generation === version && discoveryPage === page
     const job = (async () => {
       try {
         const result = await loadRecommendationPage(state.source, page, client, { force })
         if (!isCurrent()) return null
-        if (!result || result.error) throw new Error(result?.error || 'Recommendation provider unavailable.')
+        if (!result || result.error) {
+          const err = new Error(result?.error || 'Recommendation provider unavailable.')
+          err.proRequired = !!result?.proRequired
+          throw err
+        }
         const previous = state.data
         const section = name => Array.isArray(result[name]) ? result[name] : previous?.[name] || []
         const data = { ...result, source: state.source, quickPicks: section('quickPicks'), liked: section('liked'), history: section('history'), artists: section('artists'), albums: section('albums'), mixes: section('mixes'), freshFinds: section('freshFinds'), categories: section('categories'), updatedAt: Date.now() }
-        update({ data, error: result.warnings?.length ? `Some ${sourceName(state.source)} sections could not refresh. ${result.warnings[0]}` : '' })
+        update({ data, proRequired: false, error: result.warnings?.length ? `Some ${sourceName(state.source)} sections could not refresh. ${result.warnings[0]}` : '' })
         // Artwork enrichment is independent of playback and survives navigation.
         enrich(data, isCurrent, next => update({ data: next })).catch(() => {})
         return data
       } catch (error) {
-        if (isCurrent()) update({ error: error.message || 'Could not load recommendations.' })
+        if (isCurrent()) update({ error: error.message || 'Could not load recommendations.', proRequired: !!error?.proRequired })
         return null
       } finally {
         if (generation === version) { discoveryJob = null; update({ loading: false }) }

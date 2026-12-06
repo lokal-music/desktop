@@ -37,7 +37,7 @@ const steps = [
   {
     id: 'accounts',
     title: 'Connect Your Music Accounts',
-    description: 'Connect Last.fm for scrobbling and future discovery, and open YouTube Music in your browser. Both connections are optional and can be finished later from Settings.',
+    description: 'Connect ListenBrainz (free, open, no API key needed) for scrobbling, Discovery, and Daily/Weekly playlists, or sign in to YouTube Music or Last.fm. All connections are optional and can be finished later from Settings.',
     icon: Link2,
   },
   {

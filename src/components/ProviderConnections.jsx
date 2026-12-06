@@ -212,17 +212,19 @@ export default function ProviderConnections({ compact = false, settingsOverride 
       </div>
 
       <div className={compact ? 'space-y-3' : 'grid gap-3 @md:grid-cols-2'}>
-        <AccountCard icon={Music2} tint="bg-red-500/10 text-red-300" name="Last.fm" connected={lastfmConnected}
-          status={lastfmConnected ? t('Connected as {username}', { username: settings.lastfm_username }) : t('Not connected')}>
-          <ActionButton onClick={() => setSignIn('lastfm')}><LogIn size={13} />{lastfmConnected ? t('Reconnect') : t('Sign in')}</ActionButton>
-          {lastfmConnected && <ActionButton onClick={disconnectLastfm} muted>{t('Disconnect')}</ActionButton>}
-        </AccountCard>
-
         <AccountCard icon={AudioLines} tint="bg-orange-500/10 text-orange-300" name="ListenBrainz" connected={listenbrainzConnected}
+          note={t('Free & open — scrobbling, Discovery, recommendations & Daily/Weekly playlists (no API key needed).')}
           status={listenbrainzConnected ? t('Connected as {username}', { username: listenbrainz.username || t('ListenBrainz user') }) : t('Not connected')}>
           {listenbrainzConnected
             ? <><ActionButton onClick={() => api.openExternal(`https://listenbrainz.org/user/${encodeURIComponent(listenbrainz.username || '')}/`)} muted>{t('Profile')}</ActionButton><ActionButton onClick={disconnectListenBrainz} muted>{t('Disconnect')}</ActionButton></>
             : <ActionButton onClick={() => setSignIn('listenbrainz')}><LogIn size={13} />{t('Sign in')}</ActionButton>}
+        </AccountCard>
+
+        <AccountCard icon={Music2} tint="bg-red-500/10 text-red-300" name="Last.fm" connected={lastfmConnected}
+          note={t('Existing keys scrobble free; new keys, Discovery & Loved Tracks require Last.fm Pro.')}
+          status={lastfmConnected ? t('Connected as {username}', { username: settings.lastfm_username }) : t('Not connected')}>
+          <ActionButton onClick={() => setSignIn('lastfm')}><LogIn size={13} />{lastfmConnected ? t('Reconnect') : t('Sign in')}</ActionButton>
+          {lastfmConnected && <ActionButton onClick={disconnectLastfm} muted>{t('Disconnect')}</ActionButton>}
         </AccountCard>
 
         <AccountCard icon={YoutubeIcon} tint="bg-red-600/10 text-red-300" name="YouTube Music" connected={youtubeConnected}

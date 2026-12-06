@@ -108,6 +108,9 @@ export function LastfmSignInModal({ open, onClose, settings = {}, onConnected })
   return (
     <Modal open={open} onClose={close} title={t("Sign in to Last.fm")} width="max-w-sm">
       <div className="space-y-4">
+        <div className="rounded-lg border border-amber-400/25 bg-amber-400/10 px-3 py-2.5 text-xs leading-relaxed text-amber-100/90">
+          {t('Existing Last.fm API keys continue scrobbling for free. As of Dec 2026, creating new API keys and using Last.fm Discovery or Loved Tracks require Last.fm Pro. For free, keyless scrobbling, Discovery, and Daily/Weekly playlists, use ListenBrainz.')}
+        </div>
         <Step n={1}><LinkButton href="https://www.last.fm/api/account/create">{t('Create an API account')}</LinkButton></Step>
         <Step n={2}><input aria-label={t("API key")} value={form.key} onChange={field('key')} placeholder={t("API key")} spellCheck={false} autoComplete="off" className={input} /></Step>
         <Step n={3}><input aria-label={t("Shared secret")} type="password" value={form.secret} onChange={field('secret')} placeholder={t("Shared secret")} spellCheck={false} autoComplete="off" className={input} /></Step>
@@ -139,6 +142,9 @@ export function ListenBrainzSignInModal({ open, onClose, onConnected }) {
   return (
     <Modal open={open} onClose={onClose} title={t("Sign in to ListenBrainz")} width="max-w-sm">
       <div className="space-y-4">
+        <p className="text-xs leading-relaxed text-muted">
+          {t('Free, open, and no API key required — includes scrobbling, Discovery, recommendations, and Daily/Weekly playlists.')}
+        </p>
         <Step n={1}><LinkButton href="https://listenbrainz.org/settings/">{t('Get your user token')}</LinkButton></Step>
         <Step n={2}>
           <input aria-label={t("User token")} type="password" value={token} onChange={e => { setToken(e.target.value); setStatus(null) }}

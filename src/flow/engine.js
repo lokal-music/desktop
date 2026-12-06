@@ -261,9 +261,14 @@ export function normalizeTuner(value) {
   return normal
 }
 
-export const FLOW_SOURCES = ['library', 'lastfm', 'youtube']
+export const FLOW_SOURCES = ['library', 'listenbrainz', 'youtube', 'lastfm']
 
 /** The tuner's source of online finds, or Discovery's (`discoverySource`) when it has none of its own. */
-export const flowSource = (tuner, discoverySource) => (FLOW_SOURCES.includes(tuner?.source) ? tuner.source : discoverySource === 'youtube' ? 'youtube' : 'lastfm')
+export const flowSource = (tuner, discoverySource) => {
+  if (FLOW_SOURCES.includes(tuner?.source)) return tuner.source
+  if (discoverySource === 'youtube') return 'youtube'
+  if (discoverySource === 'lastfm') return 'lastfm'
+  return 'listenbrainz'
+}
 
 export const sameTuner = (a, b) => JSON.stringify(normalizeTuner(a)) === JSON.stringify(normalizeTuner(b))

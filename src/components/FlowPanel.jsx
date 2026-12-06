@@ -154,10 +154,13 @@ export default function FlowPanel({ userId }) {
     for (const track of pool || []) for (const genre of trackGenres(track)) names.add(genre)
     return [...names].sort()
   }, [pool])
-  // Online finds: the tuner's source, else Discovery's (Home → Discovery's Last.fm / YouTube Music switch).
-  const [discoverySource, setDiscoverySource] = useState('lastfm')
+  // Online finds: the tuner's source, else Discovery's (Home → Discovery's ListenBrainz / YouTube Music / Last.fm switch).
+  const [discoverySource, setDiscoverySource] = useState('listenbrainz')
   useEffect(() => {
-    Promise.resolve(api.getSettings?.()).then(s => setDiscoverySource(s?.recommendation_source === 'youtube' ? 'youtube' : 'lastfm')).catch(() => {})
+    Promise.resolve(api.getSettings?.()).then(s => {
+      const src = s?.recommendation_source
+      setDiscoverySource(['listenbrainz', 'youtube', 'lastfm'].includes(src) ? src : 'listenbrainz')
+    }).catch(() => {})
   }, [])
   const draftSource = flowSource(draft, discoverySource)
   // Shown as soon as a read fails (not on the next unrelated re-render).

@@ -1,6 +1,7 @@
 // Account shelves shared by Electron and web mode. Recommendation metadata is
 // independent of playback resolution: a failed YouTube search must not remove
 // an item from the user's Last.fm charts or listening history.
+const { isLastfmProError, LASTFM_PRO_DISCOVERY_MESSAGE } = require('./lastfmScrobbler')
 const list = value => Array.isArray(value) ? value : value && typeof value === 'object' ? [value] : []
 const nameOf = value => typeof value === 'string' ? value : value?.name || value?.['#text'] || ''
 const key = value => String(value || '').normalize('NFKC').trim().toLowerCase()
@@ -92,12 +93,17 @@ async function loadLastfmDiscovery(settings, call, options = {}) {
   const now = options.now ?? Date.now()
   const page = Math.min(1000, Math.max(0, Math.trunc(Number(options.page) || 0)))
   const warnings = []
+  let proRequired = false
   const ask = async (method, params) => {
     try {
       const answer = await call(method, params, settings.lastfm_api_key, null)
       // Uncatalogued tracks are normal in scrobbles (soundtracks, uploads and
       // regional releases). Artist catalogues remain available as fallback.
       if (method === 'track.getSimilar' && Number(answer?.error) === 6) return { similartracks: { track: [] } }
+      if (isLastfmProError(answer?.httpStatus, answer)) {
+        proRequired = true
+        throw new Error(LASTFM_PRO_DISCOVERY_MESSAGE)
+      }
       if (!answer || answer.error) throw new Error(answer?.message || String(answer?.error || 'Empty response'))
       return answer
     } catch (error) {
@@ -125,7 +131,10 @@ async function loadLastfmDiscovery(settings, call, options = {}) {
     }
   }
   const [week, month, recent, artists, albums] = values
-  if (![week, month, recent, artists, albums].some(Boolean)) return { error: warnings[0] || 'Last.fm did not answer.' }
+  if (![week, month, recent, artists, albums].some(Boolean)) {
+    if (proRequired) return { error: LASTFM_PRO_DISCOVERY_MESSAGE, proRequired: true }
+    return { error: warnings[0] || 'Last.fm did not answer.' }
+  }
   const tracks = root => list(root).map(trackOf).filter(track => track.title && track.artist)
   const history = scrobbles(recent).slice(0, 100)
   const weekly = quickPicksFromHistory(week, now)

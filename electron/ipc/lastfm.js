@@ -87,9 +87,16 @@ async function lastfmCall(method, params, apiKey, apiSecret) {
       res.on('end', () => {
         clearTimeout(timer)
         try {
-          resolve(JSON.parse(data))
+          const parsed = JSON.parse(data)
+          if (parsed && typeof parsed === 'object' && (parsed.error || res.statusCode >= 400)) {
+            parsed.httpStatus = res.statusCode
+            if (scrobbler.isLastfmProError(res.statusCode, parsed)) parsed.proRequired = true
+          }
+          resolve(parsed)
         } catch {
-          resolve({ error: 'Failed to parse response' })
+          const fallback = { error: res.statusCode === 403 ? 33 : 'Failed to parse response', httpStatus: res.statusCode }
+          if (scrobbler.isLastfmProError(res.statusCode, fallback)) fallback.proRequired = true
+          resolve(fallback)
         }
       })
     })
@@ -107,17 +114,29 @@ async function lastfmCall(method, params, apiKey, apiSecret) {
 
 
 async function fetchArtistInfo(artistName, apiKey) {
-  return lastfmCall('artist.getInfo', { artist: artistName }, apiKey, null)
+  const result = await lastfmCall('artist.getInfo', { artist: artistName }, apiKey, null)
+  if (scrobbler.isLastfmProError(result?.httpStatus, result)) {
+    return { ...result, error: scrobbler.LASTFM_PRO_DISCOVERY_MESSAGE, proRequired: true }
+  }
+  return result
 }
 
 
 async function fetchTrackInfo(artistName, trackName, apiKey) {
-  return lastfmCall('track.getInfo', { artist: artistName, track: trackName }, apiKey, null)
+  const result = await lastfmCall('track.getInfo', { artist: artistName, track: trackName }, apiKey, null)
+  if (scrobbler.isLastfmProError(result?.httpStatus, result)) {
+    return { ...result, error: scrobbler.LASTFM_PRO_DISCOVERY_MESSAGE, proRequired: true }
+  }
+  return result
 }
 
 
 async function fetchSimilarArtists(artistName, apiKey, limit = 5) {
-  return lastfmCall('artist.getSimilar', { artist: artistName, limit: limit.toString() }, apiKey, null)
+  const result = await lastfmCall('artist.getSimilar', { artist: artistName, limit: limit.toString() }, apiKey, null)
+  if (scrobbler.isLastfmProError(result?.httpStatus, result)) {
+    return { ...result, error: scrobbler.LASTFM_PRO_DISCOVERY_MESSAGE, proRequired: true }
+  }
+  return result
 }
 
 function normalizeSimilarArtist(artist) {
@@ -140,6 +159,9 @@ async function fetchSimilar({ artist, track, limit = 24 } = {}) {
   const result = await lastfmCall(method, trackName
     ? { artist: artistName, track: trackName, limit: String(limit) }
     : { artist: artistName, limit: String(limit) }, apiKey, null)
+  if (scrobbler.isLastfmProError(result?.httpStatus, result)) {
+    return { error: scrobbler.LASTFM_PRO_DISCOVERY_MESSAGE, proRequired: true }
+  }
   if (result?.error) return { error: result.message || result.error || 'Last.fm similar music failed.' }
   if (trackName) {
     return { tracks: asArray(result?.similartracks?.track).map(normalizeLastfmTrack).filter(item => item.title && item.artist) }
@@ -234,6 +256,9 @@ async function fetchLovedTracks(startPage = 1) {
   let page = firstPage
   while (page <= endPage) {
     const result = await lastfmCall('user.getLovedTracks', { user: settings.lastfm_username, limit: '200', page: String(page) }, settings.lastfm_api_key, null)
+    if (scrobbler.isLastfmProError(result?.httpStatus, result)) {
+      return { ok: false, proRequired: true, error: scrobbler.LASTFM_PRO_LOVED_MESSAGE }
+    }
     if (result?.error) return { error: result.message || 'Could not load Last.fm loved tracks.' }
     const current = asArray(result?.lovedtracks?.track).map(normalizeLastfmTrack).filter(track => track.title && track.artist)
     tracks.push(...current)
@@ -248,11 +273,15 @@ async function fetchLovedTracks(startPage = 1) {
 async function setLovedTrack(artist, track, loved) {
   const settings = storedLastfmSettings()
   if (settings.lastfm_enabled === '0' || !settings.lastfm_api_key || !settings.lastfm_api_secret || !settings.lastfm_session_key) return { skipped: true }
-  return lastfmCall(loved ? 'track.love' : 'track.unlove', {
+  const result = await lastfmCall(loved ? 'track.love' : 'track.unlove', {
     artist: getPrimaryLastfmArtist(artist),
     track,
     sk: settings.lastfm_session_key,
   }, settings.lastfm_api_key, settings.lastfm_api_secret)
+  if (scrobbler.isLastfmProError(result?.httpStatus, result)) {
+    return { ok: false, proRequired: true, error: scrobbler.LASTFM_PRO_LOVED_MESSAGE }
+  }
+  return result
 }
 
 async function syncLovedTracks(userId = 'guest', startPage = 1) {

@@ -2,6 +2,7 @@
 const router = require('express').Router()
 const { getDB } = require('../../electron/ipc/db')
 const lb = require('../../electron/listenbrainz')
+const lbDiscovery = require('../../electron/listenbrainzDiscovery')
 
 // Listens queued while offline: try once shortly after start-up, then keep
 // retrying while the web server is running even when playback is idle.
@@ -23,5 +24,33 @@ router.post('/enabled', (req, res) => {
 })
 router.post('/now-playing', async (req, res) => res.json(await lb.nowPlaying(getDB(), req.body?.track).catch(e => ({ error: e.message }))))
 router.post('/submit', async (req, res) => res.json(await lb.submitListen(getDB(), req.body?.track, req.body?.listenedAt).catch(e => ({ error: e.message }))))
+router.get('/discovery', async (req, res) => {
+  const s = lb.settingsOf(getDB())
+  res.json(await lbDiscovery.loadListenBrainzDiscovery({
+    username: s.username,
+    token: s.token,
+    page: req.query?.page,
+    force: req.query?.force === '1',
+  }).catch(e => ({ error: e.message })))
+})
+router.get('/radio', async (req, res) => {
+  const s = lb.settingsOf(getDB())
+  res.json(await lbDiscovery.loadListenBrainzRadio({
+    artist: req.query?.artist,
+    title: req.query?.title,
+    token: s.token,
+    limit: req.query?.limit,
+  }).catch(e => ({ tracks: [], error: e.message })))
+})
+router.get('/similar', async (req, res) => {
+  const s = lb.settingsOf(getDB())
+  res.json(await lbDiscovery.loadFreeSimilarMusic({
+    artist: req.query?.artist,
+    title: req.query?.title,
+    mode: req.query?.mode || 'track',
+    token: s.token,
+    limit: req.query?.limit,
+  }).catch(e => ({ tracks: [], artists: [], error: e.message })))
+})
 
 module.exports = router

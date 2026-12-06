@@ -99,8 +99,31 @@ const NO_ALBUM = /^\s*(?:unknown album|unknown)?\s*$/i
 /** The album to send, or '' for a missing or placeholder album. */
 const albumOf = (album) => { const a = String(album || '').trim(); return a && !NO_ALBUM.test(a) ? a : '' }
 
+const LASTFM_PRO_DISCOVERY_MESSAGE = 'Last.fm Discovery now requires a Last.fm Pro subscription on the API key owner’s account (scrobbling remains free with existing keys). Try ListenBrainz (free, no API key needed), YouTube Music, or Spotify instead.'
+const LASTFM_PRO_LOVED_MESSAGE = 'Last.fm Loved Tracks now requires a Last.fm Pro subscription on the API key owner’s account (scrobbling remains free with existing keys).'
+
+/**
+ * Detect Last.fm's Dec 1, 2026 Pro-required API rejection (HTTP 403 / error 33 / Pro subscription message).
+ * Accepts either (status, data) or (data).
+ */
+function isLastfmProError(status, data) {
+  let httpStatus = status
+  let payload = data
+  if (typeof status === 'object' && status !== null && data === undefined) {
+    payload = status
+    httpStatus = payload.httpStatus ?? payload.status ?? 0
+  }
+  if (payload?.proRequired === true) return true
+  if (Number(payload?.error) === 33) return true
+  if (Number(httpStatus) === 403) return true
+  const msg = String(payload?.message || payload?.error || '')
+  if (/\bpro\s+subscription\b|requires?\s+(?:an?\s+active\s+)?(?:last\.?fm\s+)?pro\b/i.test(msg)) return true
+  return false
+}
+
 /** A readable message for a Last.fm error response. */
 function describeError(json) {
+  if (isLastfmProError(json)) return LASTFM_PRO_DISCOVERY_MESSAGE
   if (json?.error === 9) return 'Last.fm session expired (reconnect in Settings).'
   if (json?.error === 13) return 'Last.fm rejected the request signature (check the API secret).'
   return json?.message || (json?.error ? `Last.fm error ${json.error}` : 'Last.fm request failed')
@@ -232,4 +255,8 @@ async function scrobble(db, { artist, track, album, duration, timestamp }) {
   return { ok: true }
 }
 
-module.exports = { sign, signedCall, primaryArtist, keepCommaArtists, updateNowPlaying, scrobble, flushQueue, queuedCount, settingsOf }
+module.exports = {
+  sign, signedCall, primaryArtist, keepCommaArtists,
+  updateNowPlaying, scrobble, flushQueue, queuedCount, settingsOf,
+  isLastfmProError, LASTFM_PRO_DISCOVERY_MESSAGE, LASTFM_PRO_LOVED_MESSAGE,
+}
