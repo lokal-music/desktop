@@ -1437,8 +1437,11 @@ function registerScannerHandlers(ipcMain) {
   // checked asynchronously, a few at a time, and a request made while a check is
   // running shares it.
   let missingTracksCheck = null
+  // Bumped when the library is cleared; a check started before a clear returns no rows.
+  let missingTracksGeneration = 0
   ipcMain.handle('scanner:getMissingTracks', () => {
     if (missingTracksCheck) return missingTracksCheck
+    const generation = missingTracksGeneration
     const db = getDB()
     const rows = db.prepare("SELECT id, title, artist, album, duration, source_ref, file_path FROM tracks WHERE file_path NOT LIKE 'ghost://%' AND file_path IS NOT NULL").all()
     const missing = new Array(rows.length).fill(false)
@@ -1450,7 +1453,7 @@ function registerScannerHandlers(ipcMain) {
       }
     }
     const check = Promise.all(Array.from({ length: Math.min(3, rows.length) }, worker))
-      .then(() => rows.filter((_, i) => missing[i]).map(track => ({ ...track, missing: true })))
+      .then(() => generation !== missingTracksGeneration ? [] : rows.filter((_, i) => missing[i]).map(track => ({ ...track, missing: true })))
       .finally(() => { if (missingTracksCheck === check) missingTracksCheck = null })
     missingTracksCheck = check
     return check
@@ -1879,7 +1882,7 @@ function registerScannerHandlers(ipcMain) {
   ipcMain.handle('scanner:getTopGenres', () => getDB().prepare(`SELECT genre, COUNT(*) as count FROM tracks WHERE genre IS NOT NULL GROUP BY genre ORDER BY count DESC LIMIT 10`).all())
   ipcMain.handle('scanner:getAllGenres', () => collectAllGenres(getDB()))
   ipcMain.handle('scanner:getRandomTrack', () => getDB().prepare("SELECT * FROM tracks WHERE file_path NOT LIKE 'ghost://%' ORDER BY RANDOM() LIMIT 1").get())
-  ipcMain.handle('db:clearTracks', () => { const db = getDB(); db.prepare('DELETE FROM artist_track_links').run(); db.prepare('DELETE FROM playlist_tracks').run(); db.prepare('DELETE FROM user_likes').run(); db.prepare('DELETE FROM play_history').run(); try { db.prepare('DELETE FROM listening_events').run() } catch {}; db.prepare('DELETE FROM lyrics_cache').run(); db.prepare('DELETE FROM lyrics_translations').run(); db.prepare('DELETE FROM tracks').run(); db.prepare('DELETE FROM artists').run(); missingTracksCheck = null })
+  ipcMain.handle('db:clearTracks', () => { const db = getDB(); db.prepare('DELETE FROM artist_track_links').run(); db.prepare('DELETE FROM playlist_tracks').run(); db.prepare('DELETE FROM user_likes').run(); db.prepare('DELETE FROM play_history').run(); try { db.prepare('DELETE FROM listening_events').run() } catch {}; db.prepare('DELETE FROM lyrics_cache').run(); db.prepare('DELETE FROM lyrics_translations').run(); db.prepare('DELETE FROM tracks').run(); db.prepare('DELETE FROM artists').run(); missingTracksGeneration++; missingTracksCheck = null })
   ipcMain.handle('db:clearLyrics', () => { const db = getDB(); db.prepare('DELETE FROM lyrics_cache').run(); db.prepare('DELETE FROM lyrics_translations').run() })
   ipcMain.handle('settings:get', () => { const rows = getDB().prepare('SELECT key, value FROM settings').all(); return Object.fromEntries(rows.map(r => [r.key, SECRET_SETTING_KEYS.has(r.key) && r.value ? SECRET_SETTING_PLACEHOLDER : r.value])) })
   ipcMain.handle('settings:save', (_, s) => {
