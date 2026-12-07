@@ -285,30 +285,29 @@ export default function CustomShader({
 
   const roundedClass = rounded ? 'rounded-xl' : ''
 
-  if (compileError) {
-    return (
-      <div className={`flex flex-col items-center justify-center gap-2 bg-[#030305] px-6 text-center ${roundedClass} ${className}`}>
-        <p className="text-xs font-medium text-amber-300">
-          {name ? t('GLSL shader error in {name}', { name }) : t('GLSL shader compile error')}
-        </p>
-        <pre className="max-h-40 max-w-lg overflow-auto whitespace-pre-wrap break-words rounded-lg border border-white/10 bg-black/50 p-3 text-left font-mono text-[11px] text-white/70">
-          {compileError}
-        </pre>
-      </div>
-    )
-  }
-
   return (
-    <canvas
-      ref={canvasRef}
-      aria-hidden="true"
-      onPointerMove={(event) => {
-        const rect = event.currentTarget.getBoundingClientRect()
-        const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR)
-        mouseRef.current[0] = (event.clientX - rect.left) * dpr
-        mouseRef.current[1] = (rect.height - (event.clientY - rect.top)) * dpr
-      }}
-      className={`block h-full w-full bg-[#030305] ${roundedClass} ${className}`}
-    />
+    <div className={`relative overflow-hidden bg-[#030305] ${roundedClass} ${className}`}>
+      <canvas
+        ref={canvasRef}
+        aria-hidden="true"
+        onPointerMove={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect()
+          const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR)
+          mouseRef.current[0] = (event.clientX - rect.left) * dpr
+          mouseRef.current[1] = (rect.height - (event.clientY - rect.top)) * dpr
+        }}
+        className={`block h-full w-full bg-[#030305] ${roundedClass}`}
+      />
+      {compileError && (
+        <div className={`absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#030305]/95 px-6 text-center ${roundedClass}`}>
+          <p className="text-xs font-medium text-amber-300">
+            {name ? t('GLSL shader error in {name}', { name }) : t('GLSL shader compile error')}
+          </p>
+          <pre className="max-h-40 max-w-lg overflow-auto whitespace-pre-wrap break-words rounded-lg border border-white/10 bg-black/50 p-3 text-left font-mono text-[11px] text-white/70">
+            {compileError}
+          </pre>
+        </div>
+      )}
+    </div>
   )
 }

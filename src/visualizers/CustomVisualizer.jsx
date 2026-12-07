@@ -25,7 +25,7 @@ const CustomVisualizer = React.forwardRef(function CustomVisualizer({
   onPresetChangeRef.current = onPresetChange
 
   const itemsKey = useMemo(
-    () => items.map(item => `${item.id}:${item.kind || 'video'}:${item.fileUrl || ''}:${item.code ? item.code.length : 0}:${item.exists !== false ? 1 : 0}`).join('|'),
+    () => items.map(item => `${item.id}:${item.kind || 'video'}:${item.fileUrl || ''}:${item.code || ''}:${item.exists !== false ? 1 : 0}`).join('|'),
     [items],
   )
   const [failedIds, setFailedIds] = useState(() => new Set())
