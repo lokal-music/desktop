@@ -41,6 +41,7 @@ import { onlineByDefault, setOnlineByDefault } from '../onlineBrowse'
 import { SPEED_MAX, SPEED_MIN, SPEED_STEP, usePlaybackSpeed } from '../playbackSpeed.mjs'
 import SoulseekSignIn from '../components/SoulseekSignIn'
 import { loadMilkDropPresetNames, normalizeEnabledMilkDropPresets } from '../visualizers/milkDropPresets.mjs'
+import CustomVisualizerSettings from '../components/CustomVisualizerSettings'
 
 const LASTFM_STATUS_KEY = 'lokal-lastfm-status-feed'
 const SETTINGS_CATEGORIES = [
@@ -460,7 +461,7 @@ export default function Settings() {
     const p = toolProgress[tool]
     if (!p) return 'Downloading...'
     if (p.status === 'installing') return 'Installing...'
-    return Number.isFinite(p.percent) ? `Downloading ${p.percent}%` : 'Downloading...'
+    return Number.isFinite(p.percent) ? `Downloading ${Math.round(Math.max(0, Math.min(100, p.percent)))}%` : 'Downloading...'
   }
   const [toolsError, setToolsError] = useState('')
   const [toolsErrorTool, setToolsErrorTool] = useState(null)
@@ -492,7 +493,7 @@ export default function Settings() {
     if (!api.isElectron) return undefined
     return api.onUpdaterEvent((event, payload) => {
       if (event === 'available') setLinuxUpdate({ phase: 'available', version: payload?.version || '', progress: 0, error: '' })
-      else if (event === 'progress') setLinuxUpdate(current => ({ ...current, phase: 'downloading', progress: Math.max(0, Math.min(100, Number(payload?.percent) || 0)) }))
+      else if (event === 'progress') setLinuxUpdate(current => ({ ...current, phase: 'downloading', progress: Math.round(Math.max(0, Math.min(100, Number(payload?.percent) || 0))) }))
       else if (event === 'ready') setLinuxUpdate(current => ({ ...current, phase: 'ready', progress: 100, error: '' }))
       else if (event === 'error') setLinuxUpdate(current => ({ ...current, phase: 'error', error: String(payload || 'Update failed') }))
     })
@@ -1412,33 +1413,45 @@ activeCategory === 'data' ? usersTried
           <Row label={t("Version")} desc={t("The version you're running.")}>
             <span className="text-sm text-muted font-mono">{appVersion || '1.0.0'}</span>
           </Row>
-          <Row label={t("Check for Updates")} desc={t(/-nightly\./i.test(appVersion || '') ? 'Nightly builds update from GitHub Releases, not from here.' : 'Look for a newer version now.')}>
-            <div className="flex items-center gap-3">
-              <button 
-                onClick={checkForUpdates}
-                disabled={checkingUpdate}
-                className="flex items-center gap-2 px-4 py-2 bg-card border border-border rounded-lg text-sm text-muted hover:text-white hover:border-accent/30 disabled:opacity-40 transition-colors"
-              >
-                <RefreshCcw size={13} className={checkingUpdate ? 'animate-spin' : ''} />
-                {checkingUpdate ? t('Checking...') : isWindowsStore ? t('Open Microsoft Store') : /-nightly\./i.test(appVersion || '') ? t('Open Releases') : t('Check for updates')}
-              </button>
+          <Row stacked label={t("Check for Updates")} desc={t(/-nightly\./i.test(appVersion || '') ? 'Nightly builds update from GitHub Releases, not from here.' : 'Look for a newer version now.')}>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  onClick={checkForUpdates}
+                  disabled={checkingUpdate}
+                  className="flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2 bg-card border border-border rounded-lg text-sm text-muted hover:text-white hover:border-accent/30 disabled:opacity-40 transition-colors"
+                >
+                  <RefreshCcw size={13} className={checkingUpdate ? 'animate-spin' : ''} />
+                  {checkingUpdate ? t('Checking...') : isWindowsStore ? t('Open Microsoft Store') : /-nightly\./i.test(appVersion || '') ? t('Open Releases') : t('Check for updates')}
+                </button>
+                {linuxUpdate.phase === 'available' && (
+                  <button onClick={downloadUpdate} className="shrink-0 whitespace-nowrap px-3 py-2 rounded-lg bg-accent text-white text-sm">{t('Download update')} {linuxUpdate.version}</button>
+                )}
+                {linuxUpdate.phase === 'ready' && (
+                  <button onClick={installUpdate} className="shrink-0 whitespace-nowrap px-3 py-2 rounded-lg bg-accent text-white text-sm">{t('Install and restart')}</button>
+                )}
+              </div>
               {updateCheckResult && (
-                <span className="text-xs text-muted">{updateCheckResult}</span>
-              )}
-              {linuxUpdate.phase === 'available' && (
-                <button onClick={downloadUpdate} className="px-3 py-2 rounded-lg bg-accent text-white text-sm">{t('Download update')} {linuxUpdate.version}</button>
+                <p className="text-xs text-muted leading-relaxed break-words">{updateCheckResult}</p>
               )}
               {linuxUpdate.phase === 'downloading' && (
-                <span className="text-xs text-muted">{t('Downloading update')} {linuxUpdate.progress}%</span>
-              )}
-              {linuxUpdate.phase === 'ready' && (
-                <button onClick={installUpdate} className="px-3 py-2 rounded-lg bg-accent text-white text-sm">{t('Install and restart')}</button>
+                <div className="space-y-1.5 max-w-md">
+                  <p className="text-xs text-muted leading-relaxed break-words tabular-nums">
+                    {t('Downloading update')} {Math.round(Math.max(0, Math.min(100, Number(linuxUpdate.progress) || 0)))}%
+                  </p>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className="h-full rounded-full bg-accent transition-all duration-300"
+                      style={{ width: `${Math.round(Math.max(0, Math.min(100, Number(linuxUpdate.progress) || 0)))}%` }}
+                    />
+                  </div>
+                </div>
               )}
               {linuxUpdate.phase === 'installing' && (
-                <span className="text-xs text-muted">{t('Installing update. Complete the system authentication prompt to continue...')}</span>
+                <p className="text-xs text-muted leading-relaxed break-words">{t('Installing update. Complete the system authentication prompt to continue...')}</p>
               )}
               {linuxUpdate.phase === 'error' && (
-                <span role="alert" className="text-xs text-red-400">{linuxUpdate.error}</span>
+                <p role="alert" className="text-xs text-red-400 leading-relaxed break-words">{linuxUpdate.error}</p>
               )}
             </div>
           </Row>
@@ -2684,6 +2697,7 @@ activeCategory === 'data' ? usersTried
 
       {inCategory('appearance') && (
       <Section title={t("Visualizer")}>
+        <CustomVisualizerSettings settings={settings} set={set} Row={Row} />
         <Row label={t("MilkDrop presets")} desc={t("Choose which MilkDrop presets are available to switch between in full-screen mode.")}>
           <div className="relative" ref={visualizerMenuRef}>
             <button

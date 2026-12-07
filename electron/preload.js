@@ -285,6 +285,9 @@ contextBridge.exposeInMainWorld('electron', {
   musicVideoPrepare: (trackId) => invoke('musicVideo:prepare', trackId),
   musicVideoStreamBase: () => invoke('musicVideo:streamBase'),
   clipVideoSource: (link, options) => invoke('clipVideo:resolve', link, options),
+  customVisualizersPickFiles: () => invoke('customVisualizers:pickFiles'),
+  customVisualizersPickFolder: () => invoke('customVisualizers:pickFolder'),
+  customVisualizersResolve: (entries) => invoke('customVisualizers:resolve', entries),
   // Likes kept in step with Spotify (electron/ipc/spotifyLikes.js)
   spotifyLikesStatus: () => invoke('spotifyLikes:status'),
   spotifyLikesEnable: (userId) => invoke('spotifyLikes:enable', userId),

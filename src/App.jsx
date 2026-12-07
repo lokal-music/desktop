@@ -1146,7 +1146,9 @@ export default function App() {
           setUpdateState(prev => ({
             ...prev,
             status: 'downloading',
-            progress: data && data.percent ? Math.floor(data.percent) : prev.progress,
+            progress: data && Number.isFinite(Number(data.percent))
+              ? Math.round(Math.max(0, Math.min(100, Number(data.percent))))
+              : prev.progress,
           }))
           break
         case 'ready':
@@ -3590,24 +3592,24 @@ export default function App() {
     const isDownloading = updateState.status === 'downloading';
 
     return (
-      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm animate-in fade-in duration-300">
+      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm animate-in fade-in duration-300">
         <style>{scrollbarStyles}</style>
         <div className="bg-elevated/90 backdrop-blur-2xl border border-white/10 rounded-3xl shadow-[0_32px_64px_-12px_rgba(0,0,0,0.8)] w-full max-w-xl overflow-hidden ring-1 ring-white/5">
           
-          <div className="p-8 flex items-center justify-between bg-white/5">
-            <div className="flex items-center gap-5">
-              <div className={`p-4 rounded-2xl ${isReady ? 'bg-green-500/20 text-green-400' : 'bg-accent/20 text-accent'}`}>
+          <div className="p-8 flex items-center justify-between gap-4 bg-white/5">
+            <div className="flex min-w-0 items-center gap-5">
+              <div className={`shrink-0 p-4 rounded-2xl ${isReady ? 'bg-green-500/20 text-green-400' : 'bg-accent/20 text-accent'}`}>
                 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                   <polyline points="17 8 12 3 7 8" />
                   <line x1="12" y1="3" x2="12" y2="15" />
                 </svg>
               </div>
-              <div>
-                <h4 className="text-xl font-black text-white tracking-tight">
+              <div className="min-w-0">
+                <h4 className="text-xl font-black text-white tracking-tight break-words">
                   {t(isReady ? 'Update Ready' : isDownloading ? 'Downloading…' : 'Update Available')}
                 </h4>
-                <p className="text-xs text-accent uppercase tracking-[0.2em] font-bold mt-1 opacity-80">
+                <p className="text-xs text-accent uppercase tracking-[0.2em] font-bold mt-1 opacity-80 truncate">
                   Lokal v{updateState.info?.version}
                 </p>
               </div>
@@ -3615,7 +3617,7 @@ export default function App() {
             
             <button 
               onClick={handleDismissUpdate}
-              className="p-2 hover:bg-white/10 rounded-full transition-colors text-muted hover:text-white"
+              className="shrink-0 p-2 hover:bg-white/10 rounded-full transition-colors text-muted hover:text-white"
             >
               <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
             </button>
@@ -3636,14 +3638,14 @@ export default function App() {
 
             {isDownloading && (
               <div className="space-y-3 pt-4 border-t border-white/5">
-                <div className="flex justify-between text-xs font-bold uppercase tracking-wider">
-                  <span className="text-muted">{t('Downloading package')}</span>
-                  <span className="text-accent">{Math.round(updateState.progress)}%</span>
+                <div className="flex items-baseline justify-between gap-4 text-xs font-bold uppercase tracking-wider">
+                  <span className="min-w-0 break-words text-muted">{t('Downloading package')}</span>
+                  <span className="shrink-0 tabular-nums text-accent">{Math.round(Math.max(0, Math.min(100, Number(updateState.progress) || 0)))}%</span>
                 </div>
                 <div className="h-2.5 bg-white/5 rounded-full overflow-hidden p-[2px]">
                   <div 
                     className="h-full bg-accent rounded-full transition-all duration-500 ease-out shadow-[0_0_15px_rgba(var(--accent-rgb),0.6)]"
-                    style={{ width: `${updateState.progress}%` }}
+                    style={{ width: `${Math.round(Math.max(0, Math.min(100, Number(updateState.progress) || 0)))}%` }}
                   />
                 </div>
               </div>

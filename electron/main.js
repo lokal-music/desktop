@@ -30,6 +30,7 @@ const { registerDownloaderHandlers, registerExtraDownloaderHandlers, registerPla
 const { registerLyricsHandlers } = require('./ipc/lyrics')
 const { registerArtworkFxHandlers } = require('./ipc/artworkFx')
 const { registerWorkshopWallpaperHandlers } = require('./ipc/workshopWallpaper')
+const { registerCustomVisualizerHandlers } = require('./ipc/customVisualizers')
 const { registerFollowedArtistsHandlers } = require('./ipc/followedArtists')
 const { registerCacheHandlers } = require('./ipc/cache')
 const { registerRadioHandlers } = require('./ipc/radio')
@@ -670,6 +671,7 @@ app.whenReady().then(async () => {
   try { registerSmtcHandlers(ipcMain, () => mainWindow) } catch (e) { console.error('registerSmtcHandlers:', e.message) }
   try { registerArtworkFxHandlers(ipcMain) } catch (e) { console.error('registerArtworkFxHandlers:', e.message) }
   try { registerWorkshopWallpaperHandlers(ipcMain) } catch (e) { console.error('registerWorkshopWallpaperHandlers:', e.message) }
+  try { registerCustomVisualizerHandlers(ipcMain) } catch (e) { console.error('registerCustomVisualizerHandlers:', e.message) }
   try { registerFollowedArtistsHandlers(ipcMain) } catch (e) { console.error('registerFollowedArtistsHandlers:', e.message) }
   try { registerCacheHandlers(ipcMain) } catch (e) { console.error('registerCacheHandlers:', e.message) }
   try { registerOnlineHandlers(ipcMain) } catch (e) { console.error('registerOnlineHandlers:', e.message) }

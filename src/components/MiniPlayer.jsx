@@ -1,7 +1,7 @@
 import { useTranslation } from '../i18n'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Play, Pause, SkipBack, SkipForward, X, Volume2, VolumeX, Heart, Clapperboard, Gamepad2, Minimize2, Maximize2, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Play, Pause, SkipBack, SkipForward, X, Volume2, VolumeX, Heart, Clapperboard, Film, Gamepad2, Minimize2, Maximize2, ChevronLeft, ChevronRight } from 'lucide-react'
 import { usePlayerStore, useAppStore, volumeLimit } from '../store/player'
 import { useShallow } from 'zustand/react/shallow'
 import { api, peekSettings, wordSyncEnabled as getWordSyncEnabled } from '../api'
@@ -15,7 +15,10 @@ import VideoOffsetControl from './VideoOffsetControl'
 import { useVolumeWheel } from '../volumeWheel'
 import { isWindowHidden, onWindowVisibility } from '../windowVisibility'
 import MilkDrop from '../visualizers/MilkDrop'
+import CustomVisualizer from '../visualizers/CustomVisualizer'
 import { loadMilkDropPresetNames, normalizeEnabledMilkDropPresets } from '../visualizers/milkDropPresets.mjs'
+import { isPlayableCustomVisualizer, normalizeCustomVisualizerFit, normalizeVisualizerSource } from '../visualizers/customVisualizers.mjs'
+import { useResolvedCustomVisualizers } from '../visualizers/useCustomVisualizers'
 
 function fmt(s) { return `${Math.floor((s||0)/60)}:${Math.floor((s||0)%60).toString().padStart(2,'0')}` }
 
@@ -47,11 +50,30 @@ export default function MiniPlayer({ windowed = false }) {
   const [visualizerSettings, setVisualizerSettings] = useState(() => peekSettings() || {})
   const [availablePresets, setAvailablePresets] = useState([])
   const [currentPreset, setCurrentPreset] = useState('')
+  const [visualizerModeOverride, setVisualizerModeOverride] = useState(null)
   const milkDropRef = useRef(null)
+  const customVideoRef = useRef(null)
   const enabledPresets = useMemo(
     () => normalizeEnabledMilkDropPresets(visualizerSettings.fullscreen_milkdrop_presets, availablePresets),
     [visualizerSettings.fullscreen_milkdrop_presets, availablePresets],
   )
+  const resolvedCustom = useResolvedCustomVisualizers(visualizerSettings.custom_visualizers, { active: showMiniVisualizer, onlyEnabled: true })
+  const playableCustom = useMemo(
+    () => resolvedCustom.filter(isPlayableCustomVisualizer),
+    [resolvedCustom],
+  )
+  const hasCustomVisualizer = playableCustom.length > 0
+  const configuredSource = normalizeVisualizerSource(visualizerSettings.visualizer_source, hasCustomVisualizer)
+  const isCustomVisualizer = hasCustomVisualizer && (
+    visualizerModeOverride ? visualizerModeOverride === 'custom' : configuredSource !== 'milkdrop'
+  )
+  const customFit = normalizeCustomVisualizerFit(visualizerSettings.custom_visualizer_fit)
+  const customAudioReactive = visualizerSettings.custom_visualizer_audio_reactive === '1'
+  const activeVisualizerCount = isCustomVisualizer ? playableCustom.length : enabledPresets.length
+
+  useEffect(() => {
+    setVisualizerModeOverride(null)
+  }, [configuredSource, showMiniVisualizer])
 
   useEffect(() => {
     if (!showMiniVisualizer) return undefined
@@ -71,9 +93,10 @@ export default function MiniPlayer({ windowed = false }) {
   }, [showMiniVisualizer])
 
   const cyclePreset = delta => {
-    if (enabledPresets.length < 2) return
-    if (delta < 0) milkDropRef.current?.previousPreset()
-    else milkDropRef.current?.nextPreset()
+    if (activeVisualizerCount < 2) return
+    const activeRef = isCustomVisualizer ? customVideoRef.current : milkDropRef.current
+    if (delta < 0) activeRef?.previousPreset()
+    else activeRef?.nextPreset()
   }
 
   const enterFullscreenVisualizer = async () => {
@@ -336,36 +359,62 @@ export default function MiniPlayer({ windowed = false }) {
 
       {showMiniVisualizer ? (
         <div className="relative h-[246px] w-full overflow-hidden bg-[#030305] text-white">
-          <MilkDrop
-            ref={milkDropRef}
-            className="absolute inset-0 h-full w-full"
-            isPlaying={isPlaying}
-            trackId={currentTrack?.id}
-            presetNames={enabledPresets}
-            onPresetChange={setCurrentPreset}
-            showNextButton={false}
-          />
+          {isCustomVisualizer ? (
+            <CustomVisualizer
+              ref={customVideoRef}
+              items={playableCustom}
+              className="absolute inset-0 h-full w-full"
+              isPlaying={isPlaying}
+              trackId={currentTrack?.id}
+              fit={customFit}
+              audioReactive={customAudioReactive}
+              onPresetChange={setCurrentPreset}
+              showNextButton={false}
+            />
+          ) : (
+            <MilkDrop
+              ref={milkDropRef}
+              className="absolute inset-0 h-full w-full"
+              isPlaying={isPlaying}
+              trackId={currentTrack?.id}
+              presetNames={enabledPresets}
+              onPresetChange={setCurrentPreset}
+              showNextButton={false}
+            />
+          )}
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/60 via-transparent to-black/70" />
           <div className="absolute inset-x-0 top-0 z-20 flex items-center gap-2 px-3 py-2" style={windowed && api.isElectron ? { WebkitAppRegion: 'drag' } : undefined}>
-            <Gamepad2 size={14} className="shrink-0 text-white/70" />
+            {isCustomVisualizer ? <Film size={14} className="shrink-0 text-white/70" /> : <Gamepad2 size={14} className="shrink-0 text-white/70" />}
             <div className="min-w-0 flex-1">
               <p className="truncate text-xs font-medium text-white/90">{currentTrack?.title || t('Nothing playing')}</p>
-              <p className="truncate text-[10px] text-white/55">{currentTrack?.artist || currentPreset || 'MilkDrop'}</p>
+              <p className="truncate text-[10px] text-white/55">{currentTrack?.artist || currentPreset || (isCustomVisualizer ? t('Custom visualizer') : 'MilkDrop')}</p>
             </div>
+            {hasCustomVisualizer && (
+              <button
+                type="button"
+                onClick={() => setVisualizerModeOverride(isCustomVisualizer ? 'milkdrop' : 'custom')}
+                title={isCustomVisualizer ? t('Switch to MilkDrop') : t('Switch to custom visualizer')}
+                aria-label={isCustomVisualizer ? t('Switch to MilkDrop') : t('Switch to custom visualizer')}
+                style={windowed && api.isElectron ? { WebkitAppRegion: 'no-drag' } : undefined}
+                className="rounded-md p-1.5 text-white/75 hover:bg-white/15 hover:text-white"
+              >
+                {isCustomVisualizer ? <Gamepad2 size={14} /> : <Film size={14} />}
+              </button>
+            )}
             <button onClick={() => setShowMiniVisualizer(false)} title={t('Show mini player controls')} aria-label={t('Show mini player controls')} style={windowed && api.isElectron ? { WebkitAppRegion: 'no-drag' } : undefined} className="rounded-md p-1.5 text-white/75 hover:bg-white/15 hover:text-white"><Minimize2 size={14} /></button>
             <button onClick={enterFullscreenVisualizer} title={t('Open full-screen visualizer')} aria-label={t('Open full-screen visualizer')} style={windowed && api.isElectron ? { WebkitAppRegion: 'no-drag' } : undefined} className="rounded-md p-1.5 text-white/75 hover:bg-white/15 hover:text-white"><Maximize2 size={14} /></button>
             <button onClick={toggleMiniPlayer} title={t('Close mini player')} aria-label={t('Close mini player')} style={windowed && api.isElectron ? { WebkitAppRegion: 'no-drag' } : undefined} className="rounded-md p-1.5 text-white/75 hover:bg-white/15 hover:text-white"><X size={14} /></button>
           </div>
           <div className="absolute inset-x-0 bottom-0 z-20 flex items-center justify-between gap-1 px-3 py-2.5">
-            <button onClick={() => cyclePreset(-1)} disabled={enabledPresets.length < 2} title={t('Previous preset')} aria-label={t('Previous preset')} style={windowed && api.isElectron ? { WebkitAppRegion: 'no-drag' } : undefined} className="rounded-full p-1.5 text-white/70 hover:bg-white/15 hover:text-white disabled:opacity-30"><ChevronLeft size={16} /></button>
+            <button onClick={() => cyclePreset(-1)} disabled={activeVisualizerCount < 2} title={isCustomVisualizer ? t('Previous visualizer') : t('Previous preset')} aria-label={isCustomVisualizer ? t('Previous visualizer') : t('Previous preset')} style={windowed && api.isElectron ? { WebkitAppRegion: 'no-drag' } : undefined} className="rounded-full p-1.5 text-white/70 hover:bg-white/15 hover:text-white disabled:opacity-30"><ChevronLeft size={16} /></button>
             <div className="flex items-center gap-2">
               <button onClick={prev} title={t('Previous')} aria-label={t('Previous')} style={windowed && api.isElectron ? { WebkitAppRegion: 'no-drag' } : undefined} className="p-1 text-white/85 hover:text-white"><SkipBack size={16} fill="currentColor" /></button>
               <button onClick={togglePlay} disabled={!currentTrack} title={isPlaying ? t('Pause') : t('Play')} aria-label={isPlaying ? t('Pause') : t('Play')} style={windowed && api.isElectron ? { WebkitAppRegion: 'no-drag' } : undefined} className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-black disabled:opacity-40">{isPlaying ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" />}</button>
               <button onClick={next} title={t('Next')} aria-label={t('Next')} style={windowed && api.isElectron ? { WebkitAppRegion: 'no-drag' } : undefined} className="p-1 text-white/85 hover:text-white"><SkipForward size={16} fill="currentColor" /></button>
             </div>
-            <button onClick={() => cyclePreset(1)} disabled={enabledPresets.length < 2} title={t('Next preset')} aria-label={t('Next preset')} style={windowed && api.isElectron ? { WebkitAppRegion: 'no-drag' } : undefined} className="rounded-full p-1.5 text-white/70 hover:bg-white/15 hover:text-white disabled:opacity-30"><ChevronRight size={16} /></button>
+            <button onClick={() => cyclePreset(1)} disabled={activeVisualizerCount < 2} title={isCustomVisualizer ? t('Next visualizer') : t('Next preset')} aria-label={isCustomVisualizer ? t('Next visualizer') : t('Next preset')} style={windowed && api.isElectron ? { WebkitAppRegion: 'no-drag' } : undefined} className="rounded-full p-1.5 text-white/70 hover:bg-white/15 hover:text-white disabled:opacity-30"><ChevronRight size={16} /></button>
           </div>
-          <div className="pointer-events-none absolute bottom-14 inset-x-0 text-center text-[10px] tracking-wide text-white/60">{currentPreset || 'MilkDrop'}</div>
+          <div className="pointer-events-none absolute bottom-14 inset-x-0 truncate px-4 text-center text-[10px] tracking-wide text-white/60">{currentPreset || (isCustomVisualizer ? t('Custom visualizer') : 'MilkDrop')}</div>
         </div>
       ) : videoMode ? (
         // Video mode: just the video and its lyrics. The seek bar and the

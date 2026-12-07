@@ -9,6 +9,9 @@ import LyricsPanel from './LyricsPanel'
 import GenrePopover from './GenrePopover'
 import { trackGenreList } from '../genres'
 import MilkDrop from '../visualizers/MilkDrop'
+import CustomVisualizer from '../visualizers/CustomVisualizer'
+import { isPlayableCustomVisualizer, normalizeCustomVisualizerFit, normalizeVisualizerSource } from '../visualizers/customVisualizers.mjs'
+import { useResolvedCustomVisualizers } from '../visualizers/useCustomVisualizers'
 import Anomaly from '../visualizers/Anomaly'
 import Spectrum from '../visualizers/Spectrum'
 import Waves from '../visualizers/Waves'
@@ -295,6 +298,12 @@ export default function RightSidebar() {
     return () => window.removeEventListener('lokal:settings-saved', loadSettings)
   }, [sidePanelView, infoCardView, sidebarCardLayout])
   const isAutoSynced = settings.unsynced_auto_sync === '1'
+  const sideVisualizerVisible = infoCardView === 'visualization' || sidebarCardLayout === 'fused'
+  const resolvedCustomVisualizers = useResolvedCustomVisualizers(settings.custom_visualizers, {
+    active: sideVisualizerVisible,
+    onlyEnabled: true,
+  })
+  const playableCustomVisualizers = resolvedCustomVisualizers.filter(isPlayableCustomVisualizer)
   const sideVisualizer = (() => {
     const mode = settings.side_panel_visual || 'power-circle'
     const className = 'absolute inset-0 h-full w-full'
@@ -303,6 +312,21 @@ export default function RightSidebar() {
     if (mode === 'waves') return <Waves isPlaying={isPlaying} width={320} height={180} strength={1.1} opacity={0.8} className={className} />
     if (mode === 'lightning') return <Lightning isPlaying={isPlaying} strength={1.1} opacity={0.85} className={className} />
     if (mode === 'anomaly') return <Anomaly sensitivity={5} size={1.15} color="accent" className={className} />
+    const visualizerSource = normalizeVisualizerSource(settings.visualizer_source, playableCustomVisualizers.length > 0)
+    if ((mode === 'custom' || visualizerSource === 'custom') && playableCustomVisualizers.length > 0) {
+      return (
+        <CustomVisualizer
+          items={playableCustomVisualizers}
+          className={className}
+          isPlaying={isPlaying}
+          trackId={currentTrack?.id}
+          fit={normalizeCustomVisualizerFit(settings.custom_visualizer_fit)}
+          audioReactive={settings.custom_visualizer_audio_reactive === '1'}
+          showNextButton
+          rounded
+        />
+      )
+    }
     // 'power-circle' (the default) was the first round one; MilkDrop took its place.
     return <MilkDrop className={className} isPlaying={isPlaying} trackId={currentTrack?.id} />
   })()

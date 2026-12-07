@@ -612,6 +612,15 @@ export const api = {
   clipVideoSource: (link, options) => isE() && el().clipVideoSource
     ? el().clipVideoSource(link, options).catch(e => ({ error: e?.message || 'Failed' }))
     : Promise.resolve({ error: 'Only in the desktop app' }),
+  pickCustomVisualizerFiles: () => isE() && el().customVisualizersPickFiles
+    ? el().customVisualizersPickFiles().catch(e => ({ canceled: true, items: [], error: e?.message || 'Failed' }))
+    : Promise.resolve({ canceled: true, items: [], error: 'Custom visualizers are available in the desktop app.' }),
+  pickCustomVisualizerFolder: () => isE() && el().customVisualizersPickFolder
+    ? el().customVisualizersPickFolder().catch(e => ({ canceled: true, folder: '', items: [], error: e?.message || 'Failed' }))
+    : Promise.resolve({ canceled: true, folder: '', items: [], error: 'Custom visualizers are available in the desktop app.' }),
+  resolveCustomVisualizers: (entries) => isE() && el().customVisualizersResolve
+    ? el().customVisualizersResolve(entries).catch(() => [])
+    : Promise.resolve([]),
   musicVideoAnimatedPreview: (videoId, query, force = false) => isE() && el().musicVideoAnimatedPreview ? el().musicVideoAnimatedPreview(videoId, query, force) : Promise.resolve(null),
   cancelMusicVideoIndex: () => isE() && el().cancelMusicVideoIndex ? el().cancelMusicVideoIndex() : Promise.resolve(null),
   musicVideoIndexStatus: () => isE() && el().musicVideoIndexStatus ? el().musicVideoIndexStatus() : Promise.resolve(null),

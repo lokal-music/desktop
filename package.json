@@ -51,6 +51,7 @@
     "test:issue-660": "node --test scripts/issue-660-imported-elrc.test.mjs",
     "test:visualizer-analyser-startup": "node --test scripts/visualizer-analyser-startup.test.mjs",
     "test:fullscreen-visualizer-settings": "node --test scripts/fullscreen-visualizer-settings.test.mjs",
+    "test:custom-visualizers": "node --test scripts/custom-visualizers.test.mjs",
     "test:fullscreen-appearance": "node --test scripts/fullscreen-appearance.test.mjs scripts/fullscreen-lyrics-layout.test.mjs",
     "gen:icons": "node scripts/generate-brand-icons.cjs",
     "test:brand-icons": "node --test scripts/brand-icons.test.cjs",
