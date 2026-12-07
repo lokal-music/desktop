@@ -217,7 +217,7 @@ export default function CustomVisualizerSettings({ settings, set, Row }) {
       <Row
         stacked
         label={t('Custom visualizers')}
-        desc={t('Add video loops (.mp4, .mov, .webm, .m4v, .mkv, .ogv) or GLSL shaders (.glsl, .frag, .fs, .fsh, .shader, or pasted Shadertoy/GLSL code).')}
+        desc={t('Add video loops (.mp4, .mov, .webm, .m4v, .mkv, .ogv) or GLSL/HLSL shaders (.glsl, .frag, .fs, .fsh, .shader, .hlsl, .fx, or pasted Shadertoy/GLSL/HLSL code).')}
       >
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">

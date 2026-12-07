@@ -20,6 +20,7 @@ import {
 } from '../src/visualizers/customVisualizers.mjs'
 import {
   DEFAULT_GLSL_TEMPLATE,
+  isHlslSource,
   prepareFragmentShaderSource,
 } from '../src/visualizers/glslShader.mjs'
 
@@ -233,4 +234,64 @@ test('scans a folder recursively for videos + GLSL shaders and resolves file URL
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   }
+})
+
+test('transpiles ANGLE-translated HLSL dumps into valid GLSL ES 3.00', () => {
+  const angleDump = `
+// INITIAL HLSL BEGIN
+#pragma warning( disable: 3081 )
+struct rm__sGamePad_0 { float4 _ustick[2]; };
+// INITIAL HLSL END
+// COMPILER INPUT HLSL BEGIN
+struct PS_INPUT { float4 dx_Position : SV_Position; };
+#pragma pack_matrix(row_major)
+struct rm__sGamePad_0 { float4 _ustick[2]; };
+float2x2 mat2_ctor_float4(float4 x0) { return float2x2(x0); }
+uniform float3 _uiResolution : register(c0);
+uniform float _uiTime : register(c1);
+static float4 out_outColor = {0, 0, 0, 0};
+static float4 gl_FragCoord = float4(0, 0, 0, 0);
+cbuffer DriverConstants : register(b1) { float4 dx_ViewCoords : packoffset(c1); };
+#define GL_USES_FRAG_COORD
+float atan_emu(float y, float x) { if(x == 0 && y == 0) x = 1; return atan2(y, x); }
+;
+static float _tB_1 = {0};
+void f_mainImage_float4(inout float4 _to_1, in float2 _tF_1);
+struct PS_OUTPUT { float4 out_outColor : SV_TARGET0; };
+PS_OUTPUT generateOutput() { PS_OUTPUT output; output.out_outColor = out_outColor; return output; }
+PS_OUTPUT main(PS_INPUT input) {
+  float4 _tc = {0, 0, 0, 0};
+  f_mainImage_float4(_tc, gl_FragCoord.xy);
+  out_outColor = _tc;
+  return generateOutput();
+}
+void f_mainImage_float4(inout float4 _to_1, in float2 _tF_1) {
+  float3 _v = {0, 0, 0};
+  float _f = {0};
+  float2x2 _m = mat2_ctor_float4(float4(1.0, 0.0, 0.0, 1.0));
+  float2 _p = mul(transpose(_m), _tF_1 / _uiResolution.xy);
+  _f = frac(lerp(_p.x, _p.y, 0.5) + _uiTime + _tB_1);
+  _to_1 = float4(_v + _f, 1.0);
+}
+// COMPILER INPUT HLSL END
+`
+  assert.equal(isHlslSource(angleDump), true)
+  const prepared = prepareFragmentShaderSource(angleDump)
+  assert.equal(prepared.isEs3, true)
+  assert.equal(prepared.transpiledFromHlsl, true)
+  assert.ok(prepared.fragmentSource.startsWith('#version 300 es\n'))
+  assert.doesNotMatch(prepared.fragmentSource, /#pragma\b/)
+  assert.doesNotMatch(prepared.fragmentSource, /#define\s+GL_/)
+  assert.doesNotMatch(prepared.fragmentSource, /\bfloat[234](?:x[234])?\b/)
+  assert.doesNotMatch(prepared.fragmentSource, /\bcbuffer\b/)
+  assert.doesNotMatch(prepared.fragmentSource, /\bPS_OUTPUT\b/)
+  assert.doesNotMatch(prepared.fragmentSource, /\bmul\s*\(/)
+  assert.doesNotMatch(prepared.fragmentSource, /\blerp\s*\(/)
+  assert.doesNotMatch(prepared.fragmentSource, /\bfrac\s*\(/)
+  assert.doesNotMatch(prepared.fragmentSource, /\batan2\s*\(/)
+  assert.doesNotMatch(prepared.fragmentSource, /rm__sGamePad_0/)
+  assert.match(prepared.fragmentSource, /#define _uiResolution iResolution/)
+  assert.match(prepared.fragmentSource, /#define _uiTime iTime/)
+  assert.match(prepared.fragmentSource, /mat2\(x0\.x, x0\.y, x0\.z, x0\.w\)/)
+  assert.match(prepared.fragmentSource, /f_mainImage_float4\(_lokal_color, gl_FragCoord\.xy\);/)
 })

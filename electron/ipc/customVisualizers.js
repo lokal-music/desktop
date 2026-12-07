@@ -3,7 +3,7 @@ const path = require('path')
 const { pathToFileURL } = require('url')
 
 const VIDEO_EXTENSIONS = ['mp4', 'mov', 'webm', 'm4v', 'mkv', 'ogv']
-const SHADER_EXTENSIONS = ['glsl', 'frag', 'fs', 'fsh', 'shader']
+const SHADER_EXTENSIONS = ['glsl', 'frag', 'fs', 'fsh', 'shader', 'hlsl', 'fx']
 const SUPPORTED_EXTENSIONS = [...VIDEO_EXTENSIONS, ...SHADER_EXTENSIONS]
 
 const VIDEO_EXT_RE = new RegExp(`\\.(${VIDEO_EXTENSIONS.join('|')})$`, 'i')

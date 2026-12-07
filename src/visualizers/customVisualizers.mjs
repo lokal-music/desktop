@@ -1,5 +1,5 @@
 export const CUSTOM_VISUALIZER_VIDEO_EXTENSIONS = ['mp4', 'mov', 'webm', 'm4v', 'mkv', 'ogv']
-export const CUSTOM_VISUALIZER_SHADER_EXTENSIONS = ['glsl', 'frag', 'fs', 'fsh', 'shader']
+export const CUSTOM_VISUALIZER_SHADER_EXTENSIONS = ['glsl', 'frag', 'fs', 'fsh', 'shader', 'hlsl', 'fx']
 export const CUSTOM_VISUALIZER_EXTENSIONS = [
   ...CUSTOM_VISUALIZER_VIDEO_EXTENSIONS,
   ...CUSTOM_VISUALIZER_SHADER_EXTENSIONS,
