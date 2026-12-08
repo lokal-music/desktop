@@ -229,11 +229,53 @@ function renameWithoutArtist(filePath, artist) {
 const { fetchBestCover } = require('./coverQuality')
 let downloadArtworkResolver
 
-function resolveDownloadArtwork(title, artist, exclude) {
+const AMAZON_ARTWORK_HOSTS = new Set([
+  'm.media-amazon.com',
+  'images-na.ssl-images-amazon.com',
+  'images-eu.ssl-images-amazon.com',
+  'images-fe.ssl-images-amazon.com',
+  'images.amazon.com',
+  'ecx.images-amazon.com',
+])
+
+function isAmazonArtworkUrl(url) {
+  if (typeof url !== 'string' || !url.trim()) return false
+  try {
+    return AMAZON_ARTWORK_HOSTS.has(new URL(url).hostname.toLowerCase())
+  } catch { return false }
+}
+
+function isAmazonSourceLabel(label) {
+  return /^amazon(?:\b|[-_])/i.test(String(label || '').trim())
+}
+
+function isAmazonAddonDownload(db, addonSource, coverUrl) {
+  if (isAmazonArtworkUrl(coverUrl)) return true
+  if (!addonSource) return false
+  if (isAmazonSourceLabel(addonSource.name) || isAmazonSourceLabel(addonSource.displayName) || isAmazonSourceLabel(addonSource.provider)) {
+    return true
+  }
+  const provider = String(addonSource.provider || '')
+  if (db && /^a-[0-9a-f]{10}$/i.test(provider)) {
+    try {
+      const pkg = require('../mornye/packages').service(db).find(provider.slice(2))
+      if (pkg && (isAmazonSourceLabel(pkg.name) || isAmazonSourceLabel(pkg.displayName))) return true
+    } catch {}
+  }
+  return false
+}
+
+async function resolveDownloadArtwork(title, artist, exclude, { album = '' } = {}) {
   downloadArtworkResolver ||= require('../discoveryArtwork').createArtworkResolver({
     fetchImpl: (...args) => globalThis.fetch(...args),
   })
-  return downloadArtworkResolver([{ type: 'track', title, artist, remoteOnly: true, exclude }])
+  const [trackHit] = await downloadArtworkResolver([{ type: 'track', title, artist, remoteOnly: true, exclude }])
+  if (trackHit?.image) return trackHit
+  if (album && String(album).trim()) {
+    const [albumHit] = await downloadArtworkResolver([{ type: 'album', title: String(album).trim(), artist, remoteOnly: true, exclude }])
+    if (albumHit?.image) return albumHit
+  }
+  return null
 }
 
 /** Tags for a download from the client, checked: { title, artist, album, cover, year, track, disc, isrc, genre } or undefined. */
@@ -260,11 +302,11 @@ function knownTagsOf(value) {
  *               used where the file has none
  * @returns {{ filePath: string, lyrics: string|null, lyricsSource: string|null, cover: boolean }}
  */
-async function finishFile(filePath, { db, settings = {}, url, meta = null, kind = 'single', outputDir = null, known = null, recoverArtwork = false }) {
+async function finishFile(filePath, { db, settings = {}, url, meta = null, kind = 'single', outputDir = null, known = null, recoverArtwork = false, addonSource = null, fetchCover = fetchBestCover, resolveArtwork = resolveDownloadArtwork }) {
   const out = { filePath, lyrics: null, lyricsSource: null, cover: false }
   const info = await readInfo(filePath)
   if (!info) return out
-  if (known) return finishKnownFile(filePath, info, { db, settings, known, outputDir, out, recoverArtwork })
+  if (known) return finishKnownFile(filePath, info, { db, settings, known, outputDir, out, recoverArtwork, addonSource, fetchCover, resolveArtwork })
   const clean = settings.clean_download_metadata !== '0'
   // "Artist - Song" videos: the artist is in the title, not the channel.
   // YouTube and SoundCloud: the artist from the title ("Artist - Song"), not
@@ -322,7 +364,7 @@ function resolveKnownAlbum(existingAlbum, knownAlbum) {
 }
 
 /** finishFile for a file whose song is known from its source (an addon). */
-async function finishKnownFile(filePath, info, { db, settings, known, outputDir, out, recoverArtwork }) {
+async function finishKnownFile(filePath, info, { db, settings, known, outputDir, out, recoverArtwork, addonSource = null, fetchCover = fetchBestCover, resolveArtwork = resolveDownloadArtwork }) {
   // yt-dlp tags a bare link with its own guesses, written over anything the
   // file had: the title is the link's file name ("7779369") and the artist
   // "Unknown Artist" (or the host). So the addon's title and artist win.
@@ -339,19 +381,53 @@ async function finishKnownFile(filePath, info, { db, settings, known, outputDir,
   if (album.replace) changes.album = album.value
   // Year, track and disc numbers, ISRC, genre: only where the file has none.
   for (const key of ['year', 'track', 'disc', 'isrc', 'genre']) if (known[key]) changes[key] = known[key]
-  let cover = known.cover ? await fetchBestCover(known.cover) : null
-  if (!cover && !info.hasCover && recoverArtwork && tags.title && tags.artist) {
-    // LastWave may omit cover metadata. Use the same strict recording match
-    // as online artwork recovery, without accepting a similarly named song.
+  const preferIndependent = isAmazonAddonDownload(db, addonSource, known.cover)
+  let cover = null
+  let usedIndependent = false
+
+  if (preferIndependent && tags.title && tags.artist) {
+    // Match StreamArtwork / Mobile: for Amazon Music downloads, try an
+    // independent Deezer/iTunes catalogue cover FIRST before falling back to
+    // Amazon's own thumbnail URL.
     try {
-      const [found] = await resolveDownloadArtwork(tags.title, tags.artist, known.cover)
+      const found = await resolveArtwork(tags.title, tags.artist, known.cover, { album: tags.album })
       if (found?.image) {
-        cover = await fetchBestCover(found.image)
-        if (cover) known.cover = found.image // retained in download history
+        const independent = await fetchCover(found.image)
+        if (independent && independent.side >= 300) {
+          cover = independent
+          usedIndependent = true
+          known.cover = found.image
+        }
+      }
+    } catch { /* Fall back to the provider's own cover below. */ }
+  }
+
+  if (!cover && known.cover) {
+    cover = await fetchCover(known.cover)
+  }
+
+  if ((!cover || cover.side < 1000) && !usedIndependent && recoverArtwork && tags.title && tags.artist) {
+    // Missing or undersized addon cover: try an independent catalogue match
+    // and adopt it only if its decoded resolution improves on what we have.
+    try {
+      const found = await resolveArtwork(tags.title, tags.artist, known.cover, { album: tags.album })
+      if (found?.image) {
+        const independent = await fetchCover(found.image)
+        if (independent && (!cover || independent.side > cover.side)) {
+          cover = independent
+          usedIndependent = true
+          known.cover = found.image // retained in download history
+        }
       }
     } catch { /* Artwork failure must not discard downloaded audio. */ }
   }
-  if (cover) { changes.coverBytes = cover.bytes; changes.coverMime = cover.mime; changes.upgradeLowResolutionCover = true }
+
+  if (cover) {
+    changes.coverBytes = cover.bytes
+    changes.coverMime = cover.mime
+    changes.upgradeLowResolutionCover = true
+    if (preferIndependent && usedIndependent) changes.preferIndependentCover = true
+  }
 
   if (settings.download_embed_lyrics !== '0' && !info.hasLyrics && tags.title && tags.artist && db) {
     const controller = new AbortController()
@@ -380,4 +456,4 @@ async function finishKnownFile(filePath, info, { db, settings, known, outputDir,
   return out
 }
 
-module.exports = { finishFile, findLyrics, artistAndTitle, preferKnownArtist, orderByLookup, swapped, knownTagsOf, resolveKnownAlbum }
+module.exports = { finishFile, findLyrics, artistAndTitle, preferKnownArtist, orderByLookup, swapped, knownTagsOf, resolveKnownAlbum, isAmazonArtworkUrl, isAmazonSourceLabel, isAmazonAddonDownload, resolveDownloadArtwork }

@@ -69,7 +69,22 @@ async function repairLowQualityDownloads({ db, artworkDir, onProgress = () => {}
         const currentBytes = metadata?.common?.picture?.[0]?.data
         const side = await pixelSide(currentBytes)
         if (side === null || side >= LOW_SIDE) { state.skipped++; continue }
-        const best = await fetchBestCover(history.get(track.id).url)
+        const entry = history.get(track.id)
+        const { isAmazonAddonDownload, resolveDownloadArtwork } = require('../download/postprocess')
+        let best = null
+        if (isAmazonAddonDownload(db, { provider: entry.source }, entry.url)) {
+          const info = db.prepare('SELECT title, artist, album FROM tracks WHERE id = ?').get(track.id)
+          if (info?.title && info?.artist) {
+            try {
+              const found = await resolveDownloadArtwork(info.title, info.artist, entry.url, { album: info.album || '' })
+              if (found?.image) {
+                const independent = await fetchBestCover(found.image)
+                if (independent && independent.side >= 640) best = independent
+              }
+            } catch {}
+          }
+        }
+        if (!best) best = await fetchBestCover(entry.url)
         if (!best || best.side < Math.max(640, side * 1.5)) { state.skipped++; continue }
         // Files may be edited while the network request is in flight. Never
         // overwrite a newly-upgraded (or user-edited) cover without checking.

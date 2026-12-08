@@ -1467,7 +1467,7 @@ class DownloadManager {
         // its metadata was already set during the copy/remux and verified.
         const done = job.opts.explicitAtmosDownload
           ? { filePath: filepath, lyrics: null, cover: false }
-          : await finishFile(filepath, { db: this.db(), settings, url: job.url, meta, kind: job.kind, outputDir, known: job.opts?.tags || null, recoverArtwork: !!job.opts?.addonSource })
+          : await finishFile(filepath, { db: this.db(), settings, url: job.url, meta, kind: job.kind, outputDir, known: job.opts?.tags || null, recoverArtwork: !!job.opts?.addonSource, addonSource: job.opts?.addonSource || null })
         finalPath = done.filePath
         this.moveJobPath(job, filepath, finalPath)
         // All writes finish in private staging before the scanner sees it.

@@ -70,7 +70,7 @@ async function squareCover(meta) {
  * Regular library files and manually edited artwork never request this policy.
  * A missing/broken original does not count as a user-chosen high-res cover.
  */
-async function shouldUpgradeEmbeddedCover(existingBytes, sourceBytes) {
+async function shouldUpgradeEmbeddedCover(existingBytes, sourceBytes, { preferIndependent = false } = {}) {
   const s = sharp()
   if (!s || !sourceBytes?.length) return false
   try {
@@ -83,6 +83,12 @@ async function shouldUpgradeEmbeddedCover(existingBytes, sourceBytes) {
       const current = await s(Buffer.from(existingBytes), { limitInputPixels: 16 * 1024 * 1024 }).metadata()
       currentSide = Math.min(current.width || 0, current.height || 0)
     } catch { /* damaged embedded picture */ }
+    // For Amazon Music downloads, an independently matched high-res cover
+    // replaces Amazon's own embedded thumbnail whenever it is at least 640px
+    // and either larger or replacing a sub-1000px cover.
+    if (preferIndependent && candidateSide >= 640 && (currentSide < 1000 || candidateSide >= currentSide)) {
+      return true
+    }
     // Do not overwrite a good 640px+ cover or exchange similarly sized art.
     // This is *not* a metadata/album similarity guess.
     return currentSide < 640 && candidateSide >= Math.max(320, currentSide * 1.5)
@@ -141,7 +147,9 @@ async function applyTags(filePath, changes = {}) {
           const picture = frontCover(meta)
           const existing = tagWriter.pictureBytes(picture)
           const replace = !picture || (changes.upgradeLowResolutionCover &&
-            await shouldUpgradeEmbeddedCover(existing, changes.coverBytes))
+            await shouldUpgradeEmbeddedCover(existing, changes.coverBytes, {
+              preferIndependent: !!changes.preferIndependentCover,
+            }))
           if (replace) {
             patch.picture = [{
               format: changes.coverMime || 'image/jpeg',
