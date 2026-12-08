@@ -49,22 +49,38 @@ const TOOL_UPDATE_COOLDOWN_MS = 6 * 60 * 60 * 1000
 const PERMANENT = /Video unavailable|Private video|members[- ]only|Sign in to confirm your age|confirm you.re not a bot|copyright|not available in your country|has been removed|account .* terminated|Unsupported URL|is not a valid URL|Requested format is not available|No video formats found|Premieres in|live event will begin/i
 
 function mergePackageDownloadTags(meta = {}, existing = {}) {
+  const placeholders = new Set(['unknown', 'unknown album', 'untitled', 'untitled album', 'n/a', 'na', 'none', 'null', 'undefined'])
   const album = [meta.album, meta.album_name, existing.album]
     .map(value => typeof value === 'string' ? value.trim() : '')
-    .find(value => value && !new Set(['unknown', 'unknown album', 'untitled', 'untitled album', 'n/a', 'na', 'none', 'null', 'undefined']).has(value.toLowerCase().replace(/ +/g, ' ')))
-  return {
+    .find(value => value && !placeholders.has(value.toLowerCase().replace(/ +/g, ' ')))
+  const definedExisting = Object.fromEntries(
+    Object.entries(existing || {}).filter(([, value]) =>
+      value !== undefined && value !== null && value !== '' && value !== 0 && !(typeof value === 'string' && !value.trim())
+    )
+  )
+  const yearMatch = String(meta.year || meta.release_date || meta.releaseDate || '').match(/\b(1[89]\d{2}|20\d{2}|21\d{2})\b/)
+  const albumArtist = meta.album_artist || meta.albumArtist
+  const genre = typeof meta.genre === 'string' ? meta.genre : (Array.isArray(meta.genres) ? meta.genres.find(v => typeof v === 'string' && v.trim()) : undefined)
+  const fromMeta = {
     title: meta.title || meta.name,
     artist: meta.artist || (Array.isArray(meta.artists) ? meta.artists.join(', ') : meta.artists),
     album,
-    cover: meta.cover_url,
-    year: Number(String(meta.release_date || '').slice(0,4)) || undefined,
-    track: meta.track_number,
-    disc: meta.disc_number,
-    isrc: meta.isrc,
-    genre: meta.genre,
-    ...existing,
+    album_artist: typeof albumArtist === 'string' && albumArtist.trim() ? albumArtist.trim() : undefined,
+    cover: meta.cover_url || meta.coverUrl,
+    year: yearMatch ? Number(yearMatch[1]) : undefined,
+    track: Number(meta.track_number ?? meta.trackNumber) || undefined,
+    disc: Number(meta.disc_number ?? meta.discNumber) || undefined,
+    isrc: meta.isrc || undefined,
+    genre: typeof genre === 'string' && genre.trim() ? genre.trim() : undefined,
+  }
+  const definedMeta = Object.fromEntries(
+    Object.entries(fromMeta).filter(([, value]) => value !== undefined && value !== null && value !== '')
+  )
+  return {
+    ...definedMeta,
+    ...definedExisting,
     // Source tags may be empty or placeholders; resolved provider metadata wins.
-    album,
+    ...(album ? { album } : {}),
   }
 }
 

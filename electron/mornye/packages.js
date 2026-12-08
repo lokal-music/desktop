@@ -111,8 +111,11 @@ function albumNameOf(track) {
     track?.albumName,
     track?.album_title,
     track?.albumTitle,
+    track?.collectionName,
+    track?.release_name,
+    track?.releaseName,
     typeof album === 'string' ? album : null,
-    album && typeof album === 'object' ? album.name || album.title || album.album_name || album.albumName : null,
+    album && typeof album === 'object' ? album.name || album.title || album.album_name || album.albumName || album.album_title || album.albumTitle : null,
   ]
   return candidates.find(value => typeof value === 'string' && !isPlaceholderAlbum(value))?.trim() || null
 }
@@ -128,26 +131,114 @@ function albumIdOf(track) {
   try { return decodeURIComponent(match[1]) } catch { return match[1] }
 }
 
+function artistStringOf(value) {
+  if (Array.isArray(value)) {
+    const names = value.map(a => typeof a === 'string' ? a.trim() : String(a?.name || '').trim()).filter(Boolean)
+    return names.length ? names.join(', ') : null
+  }
+  if (typeof value === 'string' && value.trim()) return value.trim()
+  return null
+}
+
+function albumArtistOf(track) {
+  const album = track?.album && typeof track.album === 'object' ? track.album : null
+  return artistStringOf(track?.album_artist) ||
+    artistStringOf(track?.albumArtist) ||
+    artistStringOf(album?.album_artist) ||
+    artistStringOf(album?.albumArtist) ||
+    artistStringOf(album?.artist) ||
+    artistStringOf(album?.artists) ||
+    null
+}
+
+function yearOf(track) {
+  const album = track?.album && typeof track.album === 'object' ? track.album : null
+  for (const raw of [track?.year, track?.release_date, track?.releaseDate, album?.year, album?.release_date, album?.releaseDate]) {
+    if (raw == null) continue
+    const match = String(raw).match(/\b(1[89]\d{2}|20\d{2}|21\d{2})\b/)
+    if (match) return Number(match[1])
+  }
+  return null
+}
+
+function genreOf(track) {
+  const album = track?.album && typeof track.album === 'object' ? track.album : null
+  for (const raw of [track?.genre, track?.genres, album?.genre, album?.genres]) {
+    if (typeof raw === 'string' && raw.trim()) return raw.trim()
+    if (Array.isArray(raw)) {
+      const first = raw.map(v => typeof v === 'string' ? v.trim() : String(v?.name || '').trim()).find(Boolean)
+      if (first) return first
+    }
+  }
+  return null
+}
+
+function hasMeaningfulValue(field, value) {
+  if (value === undefined || value === null || value === '' || value === 0) return false
+  if (typeof value === 'string' && !value.trim()) return false
+  if (Array.isArray(value) && value.length === 0) return false
+  if ((field === 'album' || field === 'album_name' || field === 'albumName') && typeof value === 'string' && isPlaceholderAlbum(value)) return false
+  return true
+}
+
+function mergeTrackFields(base = {}, incoming = {}) {
+  const out = { ...(base || {}) }
+  if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return out
+  for (const [field, value] of Object.entries(incoming)) {
+    if (!hasMeaningfulValue(field, value)) continue
+    out[field] = value
+  }
+  return out
+}
+
+function fillMissingTrackFields(base = {}, fallback = {}) {
+  const out = { ...(base || {}) }
+  if (!fallback || typeof fallback !== 'object' || Array.isArray(fallback)) return out
+  for (const [field, value] of Object.entries(fallback)) {
+    if (!hasMeaningfulValue(field, value)) continue
+    if (!hasMeaningfulValue(field, out[field])) out[field] = value
+  }
+  return out
+}
+
+function hasIncompleteAmazonMetadata(track) {
+  return !albumNameOf(track) ||
+    !albumArtistOf(track) ||
+    !yearOf(track) ||
+    !(Number(track?.track_number || track?.trackNumber) > 0) ||
+    !genreOf(track)
+}
+
 const { hasAtmosMetadata } = require('./atmos')
 const { addonDownloadQuality, isAtmosQuality } = require('./playbackQuality')
 const { probeAtmosFile } = require('../quality/atmos')
 const { shouldRetryEnrichment, isLiveProvider } = require('./providerFastPath')
+const { lookupTrackMetadata, enrichMissingSearchMetadata } = require('./catalogueMetadata')
 
 /** Keep album metadata string-valued before passing it into file taggers. */
 function normalizeTrackMetadata(track) {
   if (!track || typeof track !== 'object') return track
   const album = albumNameOf(track)
-  if (album) return { ...track, album, album_name: album }
-  // Never leak album objects or generic placeholders to downstream taggers.
+  const albumArtist = albumArtistOf(track)
+  const year = yearOf(track)
+  const genre = genreOf(track)
   const normalized = { ...track }
-  if (track.album && typeof track.album === 'object' || typeof track.album === 'string' && isPlaceholderAlbum(track.album)) normalized.album = null
-  if (typeof track.album_name === 'string' && isPlaceholderAlbum(track.album_name)) normalized.album_name = null
+  if (album) {
+    normalized.album = album
+    normalized.album_name = album
+  } else {
+    if (track.album && typeof track.album === 'object' || typeof track.album === 'string' && isPlaceholderAlbum(track.album)) normalized.album = null
+    if (typeof track.album_name === 'string' && isPlaceholderAlbum(track.album_name)) normalized.album_name = null
+  }
+  if (albumArtist && !normalized.album_artist) normalized.album_artist = albumArtist
+  if (year && !normalized.year) normalized.year = year
+  if (genre && !normalized.genre) normalized.genre = genre
   return normalized
 }
 
 function trackOf(track, provider, addon = null) {
   const artists=Array.isArray(track.artists)?track.artists.map(a=>typeof a==='string'?a:a.name).filter(Boolean):[String(track.artists || track.artist || '')].filter(Boolean)
-  return {provider,id:String(track.id),title:String(track.name || track.title || '').slice(0,500),artist:artists.join(', '),artists,artistIds:track.artist_id?[String(track.artist_id)]:[],album:albumNameOf(track),albumId:albumIdOf(track),track_num:Number(track.track_number || track.trackNumber)||null,disc_num:Number(track.disc_number || track.discNumber)||null,year:Number(String(track.release_date || '').slice(0,4))||null,isrc:track.isrc || null,genre:track.genre || null,duration:(Number(track.duration_ms ?? track.durationMs)||0)/1000 || null,thumbnail:track.cover_url || track.coverUrl || (typeof track.images==='string'?track.images:null),quality:track.audio_quality || null,atmos_available:hasAtmosMetadata(track)?1:0,atmos_requestable:0,spotify_id:track.spotify_id || track.spotifyId || null,deezer_id:track.deezer_id || track.deezerId || null,qobuz_id:track.qobuz_id || track.qobuzId || null,tidal_id:track.tidal_id || track.tidalId || null,kind:'song'}
+  return {provider,id:String(track.id),title:String(track.name || track.title || '').slice(0,500),artist:artists.join(', '),artists,artistIds:track.artist_id?[String(track.artist_id)]:[],album:albumNameOf(track),album_artist:albumArtistOf(track),albumId:albumIdOf(track),track_num:Number(track.track_number || track.trackNumber)||null,disc_num:Number(track.disc_number || track.discNumber)||null,year:yearOf(track),isrc:track.isrc || null,genre:genreOf(track),duration:(Number(track.duration_ms ?? track.durationMs)||0)/1000 || null,thumbnail:track.cover_url || track.coverUrl || (typeof track.images==='string'?track.images:null),quality:track.audio_quality || null,atmos_available:hasAtmosMetadata(track)?1:0,atmos_requestable:0,spotify_id:track.spotify_id || track.spotifyId || null,deezer_id:track.deezer_id || track.deezerId || null,qobuz_id:track.qobuz_id || track.qobuzId || null,tidal_id:track.tidal_id || track.tidalId || null,kind:'song'}
 }
 
 // Move legacy on-disk state without overwriting any Mornye data already present.
@@ -477,8 +568,33 @@ class PackageService {
     if(addon.manifest.urlHandler?.enabled && /^(https?:|[a-z]+:)/i.test(query))results=await runtime.invoke('handleUrl',[query])
     else results=await runtime.invoke(runtime.methods.includes('searchTracks')?'searchTracks':'customSearch',runtime.methods.includes('searchTracks')?[query,limit]:[query,{limit,filter:addon.manifest.searchBehavior?.filters?.find(f=>/^(songs?|tracks?)$/.test(f.id))?.id || 'tracks'}])
     const tracks=Array.isArray(results)?results:results?.tracks || results?.album?.tracks || results?.artist?.top_tracks || (results?.track?[results.track]:[])
-    const songs=tracks.filter(t=>t?.id!=null&&(t.name||t.title)&&(!t.item_type||t.item_type==='track'))
-    this.remember(key,songs);return songs.slice(0,limit).map(t=>trackOf(t,`a-${key}`,addon))
+    const isAmazon = /^amazon(?:\b|[-_])/i.test(String(addon?.name || ''))
+    let songs=[]
+    if (isAmazon) {
+      const seen = new Map()
+      for (const t of tracks) {
+        if (t?.id == null || !(t.name || t.title) || (t.item_type && t.item_type !== 'track')) continue
+        const id = String(t.id)
+        if (seen.has(id)) {
+          const idx = seen.get(id)
+          songs[idx] = fillMissingTrackFields(songs[idx], t)
+          if (hasAtmosMetadata(t) && !hasAtmosMetadata(songs[idx])) {
+            songs[idx] = { ...songs[idx], audio_modes: t.audio_modes || t.audioModes || ['DOLBY_ATMOS'] }
+          }
+          continue
+        }
+        seen.set(id, songs.length)
+        songs.push(t)
+      }
+      songs = await enrichMissingSearchMetadata(songs.slice(0, limit), {
+        needsEnrichment: t => !albumNameOf(t) || !yearOf(t),
+        merge: (t, meta) => fillMissingTrackFields(t, meta),
+        fetchImpl: this.fetch,
+      })
+    } else {
+      songs=tracks.filter(t=>t?.id!=null&&(t.name||t.title)&&(!t.item_type||t.item_type==='track')).slice(0,limit)
+    }
+    this.remember(key,songs);return songs.map(t=>trackOf(t,`a-${key}`,addon))
   }
   async browse(key,query,filter) {
     const runtime=await this.runtime(key),addon=this.find(key)
@@ -580,22 +696,36 @@ class PackageService {
       // A source track may not have an Amazon album ID until checkAvailability()
       // resolves it to an Amazon ASIN. Reuse this fallback before and after matching.
       const resolveAmazonAlbum = async () => {
-        if(!isAmazonProvider||albumNameOf(track)||!runtime.methods.includes('getAlbum')) return
+        if(!isAmazonProvider||!hasIncompleteAmazonMetadata(track)||!runtime.methods.includes('getAlbum')) return
         const albumId=albumIdOf(track)
         if(!albumId) return
         try {
           const album=await runtime.invoke('getAlbum',[albumId],{timeoutMs:60000,signal:combined})
+          if(!album||typeof album!=='object') return
           const name=albumNameOf({album_name:album?.name||album?.title||album?.album_name||album?.albumName})
-          if(!name) return
+          const albumTracks = Array.isArray(album.tracks) ? album.tracks : []
+          const matchedInAlbum = albumTracks.find(item =>
+            item && (String(item.id || '') === String(track.id || '') ||
+              (item.name && track.name && String(item.name).trim().toLowerCase() === String(track.name).trim().toLowerCase()))
+          )
           const albumFields={
-            album:name,album_name:name,
-            album_artist:(typeof track.album_artist === 'string' && !track.album_artist.trim() ? null : track.album_artist)||album.album_artist||album.artist||album.artists,
-            cover_url:track.cover_url||album.cover_url||album.cover_art,
-            release_date:track.release_date||album.release_date||album.year,
-            total_tracks:track.total_tracks||album.total_tracks||album.track_count,
-            total_discs:track.total_discs||album.total_discs,
+            ...(matchedInAlbum ? {
+              track_number: matchedInAlbum.track_number ?? matchedInAlbum.trackNumber,
+              disc_number: matchedInAlbum.disc_number ?? matchedInAlbum.discNumber,
+              isrc: matchedInAlbum.isrc,
+              genre: genreOf(matchedInAlbum),
+            } : {}),
+            album: name,
+            album_name: name,
+            album_artist: albumArtistOf({ album }) || artistStringOf(album.album_artist) || artistStringOf(album.artist) || artistStringOf(album.artists),
+            cover_url: album.cover_url || album.cover_art,
+            release_date: album.release_date || album.releaseDate || album.year,
+            year: yearOf(album),
+            genre: genreOf(album),
+            total_tracks: album.total_tracks || album.track_count,
+            total_discs: album.total_discs,
           }
-          track={...track,...Object.fromEntries(Object.entries(albumFields).filter(([,value])=>value!==undefined&&value!==null&&value!==''))}
+          track = fillMissingTrackFields(track, albumFields)
         } catch(error) {
           // Keep downloads usable when metadata lookup fails, but never swallow cancellation.
           if(combined.aborted || runtime.closed) throw error
@@ -621,8 +751,7 @@ class PackageService {
         try{
           const enriched=await runtime.invoke('enrichTrack',[track],{timeoutMs:20000,signal:combined})
           if(enriched&&typeof enriched==='object'&&!Array.isArray(enriched)){
-            const values=Object.fromEntries(Object.entries(enriched).filter(([,value])=>value!==undefined&&value!==null&&value!==''&&value!==0&&!(typeof value==='string'&&!value.trim())&&!(Array.isArray(value)&&value.length===0)))
-            track={...track,...values}
+            track = mergeTrackFields(track, enriched)
           }
         }catch(error){
           // Enrichment is optional; do not turn a failed availability ticket
@@ -639,23 +768,25 @@ class PackageService {
       const matchedTrackId=available.track_id || available.trackId
       // Cross-provider matches often start with only Spotify metadata. Once Amazon
       // returns its ASIN, load Amazon's canonical track before the addon downloads.
-      if(isAmazonProvider&&matchedTrackId&&!albumNameOf(track)&&runtime.methods.includes('getTrack')) {
+      if(isAmazonProvider&&matchedTrackId&&hasIncompleteAmazonMetadata(track)&&runtime.methods.includes('getTrack')) {
         try {
           const amazonTrack=await runtime.invoke('getTrack',[String(matchedTrackId)],{timeoutMs:60000,signal:combined})
           if(amazonTrack&&typeof amazonTrack==='object'&&!Array.isArray(amazonTrack)) {
-            const values=Object.fromEntries(Object.entries(amazonTrack).filter(([field,value])=>{
-              if(value===undefined||value===null||value===''||value===0||(typeof value==='string'&&!value.trim())||(Array.isArray(value)&&value.length===0)) return false
-              if((field==='album_name'||field==='album')&&typeof value==='string'&&isPlaceholderAlbum(value)) return false
-              if(field==='album_artist'&&typeof value==='string'&&!value.trim()) return false
-              return true
-            }))
-            track={...track,...values}
+            track = mergeTrackFields(track, amazonTrack)
           }
         } catch(error) {
           if(combined.aborted || runtime.closed) throw error
           console.warn('[Mornye] Amazon track metadata lookup failed:', error.message || error)
         }
         await resolveAmazonAlbum()
+      }
+      if(isAmazonProvider&&hasIncompleteAmazonMetadata(track)) {
+        const fallback = await lookupTrackMetadata({
+          title: track.name || track.title,
+          artist: track.artists || track.artist,
+          durationMs: track.duration_ms ?? track.durationMs ?? 0,
+        }, { fetchImpl: this.fetch, signal: combined, timeoutMs: 4000 })
+        if (fallback) track = fillMissingTrackFields(track, fallback)
       }
       const prepared={...(available.prepared_context || available.preparedContext || {}),host_track:track}
       // The Amazon extension prefers web_metadata over host_track, so keep both
@@ -744,7 +875,7 @@ class PackageService {
         await runTool(tools.ffmpeg,['-nostdin','-y','-i',file,'-map','0:a:0','-c:a','copy',target],combined);file=target;info=await mediaInfo(file,tools,combined)
       }
       combined.throwIfAborted()
-      return {file,staging:staged,metadata:normalizeTrackMetadata({...track,...result}),info,cleanup:()=>fsp.rm(staged,{recursive:true,force:true})}
+      return {file,staging:staged,metadata:normalizeTrackMetadata(mergeTrackFields(track,result)),info,cleanup:()=>fsp.rm(staged,{recursive:true,force:true})}
     }catch(error){await fsp.rm(staged,{recursive:true,force:true});throw error}
     finally{monitoringTransfer=false;clearTimeout(inactivityTimer);runtime.close();this.operations.delete(opId)}
   }
@@ -752,4 +883,4 @@ class PackageService {
 const services=new WeakMap()
 function service(db,options){let instance=services.get(db);if(!instance){instance=new PackageService(db,options);services.set(db,instance)}return instance}
 function shutdown(db){services.get(db)?.shutdown()}
-module.exports={PackageService,service,shutdown,REGISTRY,COMPAT_VERSION,FEATURES,compareVersions,validateManifest,effectivePermissions,parseDeferredPreviewLink,readArchive,trackOf,keyOf}
+module.exports={PackageService,service,shutdown,REGISTRY,COMPAT_VERSION,FEATURES,compareVersions,validateManifest,effectivePermissions,parseDeferredPreviewLink,readArchive,trackOf,keyOf,albumNameOf,albumArtistOf,yearOf,genreOf,mergeTrackFields,fillMissingTrackFields}

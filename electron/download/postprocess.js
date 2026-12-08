@@ -287,6 +287,7 @@ function knownTagsOf(value) {
     title: text(value.title),
     artist: text(value.artist),
     album: text(value.album),
+    album_artist: text(value.album_artist ?? value.albumArtist),
     cover: typeof value.cover === 'string' && /^https:\/\/[^\s]{1,1000}$/.test(value.cover) ? value.cover : undefined,
     year: number(value.year, 1000, 2999),
     track: number(value.track, 1, 999),
@@ -379,8 +380,8 @@ async function finishKnownFile(filePath, info, { db, settings, known, outputDir,
   if (known.title && known.title !== info.title) changes.title = known.title
   if (known.artist && known.artist !== info.artist) changes.artist = known.artist
   if (album.replace) changes.album = album.value
-  // Year, track and disc numbers, ISRC, genre: only where the file has none.
-  for (const key of ['year', 'track', 'disc', 'isrc', 'genre']) if (known[key]) changes[key] = known[key]
+  // Album artist, year, track and disc numbers, ISRC, genre: only where the file has none.
+  for (const key of ['album_artist', 'year', 'track', 'disc', 'isrc', 'genre']) if (known[key]) changes[key] = known[key]
   const preferIndependent = isAmazonAddonDownload(db, addonSource, known.cover)
   let cover = null
   let usedIndependent = false

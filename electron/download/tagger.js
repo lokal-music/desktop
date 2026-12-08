@@ -134,6 +134,7 @@ async function applyTags(filePath, changes = {}) {
       }
       if (changes.album && isPlaceholderAlbum(common.album)) { patch.album = changes.album; done.album = changes.album }
       // A source's details (an addon's): only where the file has none.
+      if (changes.album_artist && !common.albumArtist) { patch.albumArtist = changes.album_artist; done.album_artist = changes.album_artist }
       if (changes.year && !common.year) { patch.year = changes.year; done.year = changes.year }
       if (changes.track && !common.trackNumber) { patch.trackNumber = changes.track; done.track = changes.track }
       if (changes.disc && !common.discNumber) { patch.discNumber = changes.disc; done.disc = changes.disc }
