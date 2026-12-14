@@ -1776,11 +1776,18 @@ export default function App() {
       const shuffled = !!(state.shuffle && state.shuffleQueue?.length)
       const queue = shuffled ? state.shuffleQueue : state.queue
       if(queue!==previousQueue){previousQueue=queue;compactQueue=(queue||[]).map(compact);queueRevision++}
+      const current = state.currentTrack
       const payload = {
         userId: userRef.current?.id || 'guest', isPlaying: state.isPlaying,
         progress: state.progress || 0, positionAt: now, duration: state.duration || 0,
         volume: state.volume ?? 0.8, repeat: state.repeat || 'none', shuffle: !!state.shuffle,
-        currentTrack: compact(state.currentTrack), queue: compactQueue,
+        currentTrack: current ? {
+          ...compact(current),
+          artworkPath: current.artwork_path || null,
+          artworkUrl: current.artwork_url || null,
+          isStation: isStationTrack(current),
+        } : null,
+        queue: compactQueue,
         currentIndex: shuffled ? state.shuffleIndex : state.queueIndex,
       }
       const signature = JSON.stringify({ ...payload, progress: undefined, positionAt: undefined, queue: undefined, queueRevision })
@@ -1901,6 +1908,11 @@ export default function App() {
       if (action === 'togglePlay') return state.togglePlay()
       if (action === 'play' && !state.isPlaying) return state.togglePlay()
       if (action === 'pause' && state.isPlaying) return state.togglePlay()
+      if (action === 'stop') {
+        if (state.isPlaying) state.togglePlay()
+        if (!isStationTrack(state.currentTrack)) state.setProgressWithAudioUpdate(0)
+        return
+      }
       if (action === 'next') return state.next()
       if (action === 'prev') return state.prev()
       if (action === 'volume') {

@@ -1,7 +1,7 @@
 const { registerNativeOutput, closeNativeOutput } = require('./audio/output')
 const { app, BrowserWindow, ipcMain, shell, globalShortcut, screen, protocol, net, powerSaveBlocker, Tray, Menu, nativeImage } = require('electron')
 const path = require('path')
-const { configureMprisIdentity } = require('./mpris')
+const { configureMprisIdentity, startMprisService, updateMprisState, stopMprisService } = require('./mpris')
 configureMprisIdentity(app)
 // Keep the renderer at normal priority on Windows while minimized so the
 // AudioWorklet/native output path is not starved by backgrounding.
@@ -268,7 +268,9 @@ if (perfSettings.hardwareAcceleration === false) {
   app.commandLine.appendSwitch('disable-gpu-compositing')
 }
 
-app.commandLine.appendSwitch('enable-features', 'HardwareMediaKeyHandling,MediaSessionService')
+if (process.platform !== 'linux') {
+  app.commandLine.appendSwitch('enable-features', 'HardwareMediaKeyHandling,MediaSessionService')
+}
 
 // The window's own colour, shown before the page paints (start-up, resizing):
 // the theme's background, remembered from the last run so a light theme
@@ -669,6 +671,7 @@ app.whenReady().then(async () => {
   registerNativeOutput(ipcMain, () => mainWindow)
   try { registerThumbarHandlers(ipcMain, () => mainWindow) } catch (e) { console.error('registerThumbarHandlers:', e.message) }
   try { registerSmtcHandlers(ipcMain, () => mainWindow) } catch (e) { console.error('registerSmtcHandlers:', e.message) }
+  startMprisService({ getMainWindow: () => mainWindow, app, log }).catch((e) => console.warn('[mpris] startup failed:', e?.message || e))
   try { registerArtworkFxHandlers(ipcMain) } catch (e) { console.error('registerArtworkFxHandlers:', e.message) }
   try { registerWorkshopWallpaperHandlers(ipcMain) } catch (e) { console.error('registerWorkshopWallpaperHandlers:', e.message) }
   try { registerCustomVisualizerHandlers(ipcMain) } catch (e) { console.error('registerCustomVisualizerHandlers:', e.message) }
@@ -796,6 +799,7 @@ app.whenReady().then(async () => {
   ipcMain.on('remote:stateUpdate', (_, state) => {
     setRemoteState(state)
     updateSmtcState(state || {})
+    updateMprisState(state || {})
   })
   ipcMain.handle('remote:getConnectionInfo', async () => {
     const fallback = getRemoteConnectionInfo()
@@ -1128,6 +1132,7 @@ app.on('will-quit', () => {
   try { require('./mornye/packages').shutdown(require('./ipc/db').getDB()) } catch {}
   unregisterMediaShortcuts()
   try { stopSmtcBridge() } catch {}
+  try { stopMprisService() } catch {}
 })
 
 // Discord keeps showing the last song if the app quits without clearing it:

@@ -231,6 +231,7 @@
     "butterchurn": "^2.6.7",
     "butterchurn-presets": "^2.4.7",
     "cors": "^2.8.5",
+    "dbus-native": "^0.16.3",
     "discord-rpc": "^4.0.1",
     "dotenv": "^16.4.5",
     "egoroof-blowfish": "4.0.2",
