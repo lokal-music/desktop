@@ -21,8 +21,9 @@ const { AC4_CODEC_SQL } = require('../quality/editionDuplicates')
 const path = require('path')
 const os = require('os')
 const fs = require('fs-extra')
-const { buildArgs, resolveFormat, isYouTube, isSoundCloud, isMonochrome, youtubeMusicPlaylistId } = require('./args')
+const { buildArgs, resolveFormat, isYouTube, isSoundCloud, isMonochrome, isKouzu, youtubeMusicPlaylistId } = require('./args')
 const { SESSION_REQUIRED_MESSAGE: MONOCHROME_SESSION_REQUIRED_MESSAGE } = require('../online/monochrome')
+const kouzu = require('../online/kouzu')
 const { finishFile } = require('./postprocess')
 const { isCookieError, markUnreadable, COOKIE_FAILURE_MESSAGE } = require('../ipc/ytCookies')
 const { jsRuntimeRefused } = require('../online/jsRuntime')
@@ -660,8 +661,9 @@ class DownloadManager {
       try { addonRequest = addonDownloadRequest(this.db(), opts.addonSource.provider, opts.addonSource.id).url === url } catch {}
     }
     if (kind !== 'soulseek' && !packageSource && !addonRequest && !isHttpUrl(url)) return { error: 'Only http(s) links can be downloaded.' }
-    // Soulseek downloads go through slskd, not yt-dlp.
-    const check = kind === 'soulseek' || kind === 'music-video' || packageSource || addonRequest
+    const kouzuRequest = kind === 'single' && isKouzu(url)
+    // Soulseek and Kouzu downloads do not go through yt-dlp.
+    const check = kind === 'soulseek' || kind === 'music-video' || packageSource || addonRequest || kouzuRequest
       ? { tools: this.deps.findTools?.() || {} }
       : this.checkTools()
     if (check.error) return check
@@ -1039,6 +1041,7 @@ class DownloadManager {
   start(job) {
     if (job.kind === 'music-video') return this.startMusicVideo(job)
     if (this.isPackageSource(job.opts?.addonSource)) return this.startPackage(job)
+    if (job.kind === 'single' && isKouzu(job.url)) return this.startKouzu(job)
     // An addon download: its link expires, so ask the addon for a fresh one
     // right before yt-dlp starts (first run, restart or retry alike). The job
     // holds its slot meanwhile.
@@ -1217,6 +1220,82 @@ class DownloadManager {
   }
 
   // Package downloads and HTTP DASH/hybrid staging both yield a local artifact.
+  startKouzu(job) {
+    return this.startAddonArtifact(job, async (controller) => {
+      const id = kouzu.idFromUrl(job.url)
+      if (!id) throw new Error('Invalid Kouzu track link.')
+      const apiKey = this.settings()?.kouzu_api_key || ''
+      this.update(job, { status: 'downloading', message: 'Resolving Kouzu lossless audio…', error: null, seen: false })
+      const stream = await kouzu.resolveStream(id, {
+        apiKey,
+        quality: 'best',
+        force: true,
+        signal: controller.signal,
+        probeHeader: false,
+      })
+      const candidates = [stream.url, ...(Array.isArray(stream.fallbackUrls) ? stream.fallbackUrls : [])]
+      let res = null
+      let lastError = null
+      for (let i = 0; i < candidates.length; i++) {
+        try {
+          res = await fetch(candidates[i], { headers: stream.headers, signal: controller.signal })
+          if (res.ok) break
+          try { await res.body?.cancel?.() } catch {}
+          lastError = new Error(`Kouzu CDN returned HTTP ${res.status}`)
+          res = null
+        } catch (err) {
+          lastError = err
+          if (controller.signal.aborted) throw err
+        }
+      }
+      if (!res?.ok || !res.body) throw lastError || new Error('Could not download audio from Kouzu.')
+      const ext = stream.ext === 'm4a' ? '.m4a' : '.flac'
+      const tempDir = path.join(os.tmpdir(), 'lokal-kouzu-downloads')
+      await fs.ensureDir(tempDir)
+      const tempFile = path.join(tempDir, `kouzu-${id}-${Date.now()}${ext}`)
+      const total = Number(res.headers.get('content-length')) || 0
+      const out = fs.createWriteStream(tempFile)
+      let received = 0
+      const reader = res.body.getReader()
+      try {
+        for (;;) {
+          controller.signal.throwIfAborted()
+          const { done, value } = await reader.read()
+          if (done) break
+          if (!out.write(value)) {
+            await new Promise((resolve, reject) => {
+              out.once('drain', resolve)
+              out.once('error', reject)
+            })
+          }
+          received += value.byteLength
+          if (total > 0) {
+            const pct = Math.min(99, Math.floor((received / total) * 100))
+            this.update(job, { progress: pct, message: `Downloading from Kouzu… ${pct}%` })
+          }
+        }
+        await new Promise((resolve, reject) => {
+          out.on('finish', resolve)
+          out.on('error', reject)
+          out.end()
+        })
+      } catch (err) {
+        try { reader.cancel().catch(() => {}) } catch {}
+        try { out.destroy() } catch {}
+        await fs.remove(tempFile).catch(() => {})
+        throw err
+      }
+      if (received <= 0) {
+        await fs.remove(tempFile).catch(() => {})
+        throw new Error('Kouzu returned an empty audio file.')
+      }
+      return {
+        file: tempFile,
+        cleanup: () => fs.remove(tempFile).catch(() => {}),
+      }
+    })
+  }
+
   // Copy it before postprocessing; the HTTP file still belongs to playback's cache.
   startAddonArtifact(job, loadArtifact) {
     const controller = new AbortController(), runId = Symbol('package-run')

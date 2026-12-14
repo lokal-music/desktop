@@ -42,6 +42,17 @@ export function artworkCandidates(raw) {
         +n < 1200 ? '=s1200' : original)
     }
   }
+  if (!upgraded && (host === 'sndcdn.com' || host.endsWith('.sndcdn.com'))) {
+    const match = path.match(/-(?:mini|tiny|small|badge|t20x20|t50x50|t67x67|large|t200x200|t300x300|crop|t500x500)\.(jpg|jpeg|png|webp)$/i)
+    if (match) {
+      const variant = size => {
+        const url = new URL(raw)
+        url.pathname = url.pathname.replace(match[0], `-${size}.${match[1]}`)
+        return url.href
+      }
+      return [...new Set([variant('original'), variant('t500x500'), raw])]
+    }
+  }
   if (!upgraded && ['i.ytimg.com', 'img.youtube.com'].includes(host)) {
     const match = path.match(/\/(?:default|mqdefault|hqdefault|sddefault|hq720)\.jpg$/i)
     if (match) {

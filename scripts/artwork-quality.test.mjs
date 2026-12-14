@@ -27,6 +27,20 @@ test('YouTube video image retries SD before accepting a small thumb', () => {
   ])
 })
 
+test('SoundCloud sndcdn artwork tries original then t500x500 before keeping the original URL', () => {
+  const small = 'https://i1.sndcdn.com/artworks-000123-large.jpg'
+  assert.deepEqual(artworkCandidates(small), [
+    'https://i1.sndcdn.com/artworks-000123-original.jpg',
+    'https://i1.sndcdn.com/artworks-000123-t500x500.jpg',
+    small,
+  ])
+  const medium = 'https://i1.sndcdn.com/artworks-000123-t500x500.jpg'
+  assert.deepEqual(artworkCandidates(medium), [
+    'https://i1.sndcdn.com/artworks-000123-original.jpg',
+    medium,
+  ])
+})
+
 test('unknown/signed CDN URLs never have their queries rewritten', () => {
   const signed = 'https://cdn.example.test/track.jpg?token=short-lived'
   assert.deepEqual(artworkCandidates(signed), [signed])

@@ -773,7 +773,7 @@ function sourceFilter(source, userId = 'guest', db = null) {
       : { sql: "file_path LIKE 'ghost://mobile/%'", params: [] }
   }
   if (source === 'mobile-downloads') return { sql: "download_source = ? AND file_path NOT LIKE 'ghost://%'", params: ['mobile'] }
-  if (['yt', 'sc', 'mono', 'soulseek', 'web'].includes(source)) return { sql: 'download_source = ?', params: [source] }
+  if (['yt', 'sc', 'mono', 'kouzu', 'soulseek', 'web'].includes(source)) return { sql: 'download_source = ?', params: [source] }
   return null
 }
 

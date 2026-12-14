@@ -84,11 +84,12 @@ function InfoRow({ label, value, onClick = null, title = null, fx = true }) {
   )
 }
 
-/** "FLAC · 16-bit / 44.1 kHz" for a track whose source says so, else null. */
+/** "FLAC · 16-bit / 44.1 kHz" or "AAC · 160 kbps" for a track whose source says so, else null. */
 function streamQualityLabel(track) {
   if (!track?.codec) return null
   const parts = [String(track.codec).toUpperCase()]
   if (track.bit_depth && track.sample_rate) parts.push(`${track.bit_depth}-bit / ${Number(track.sample_rate) / 1000} kHz`)
+  else if (track.bitrate) parts.push(`${track.bitrate} kbps`)
   return parts.join(' · ')
 }
 

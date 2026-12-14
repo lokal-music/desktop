@@ -13,6 +13,7 @@ const crypto = require('crypto')
 const { cookieArgs } = require('../ipc/ytCookies')
 const { jsRuntime } = require('../online/jsRuntime')
 const { idFromUrl: monochromeIdFromUrl } = require('../online/monochrome')
+const { idFromUrl: kouzuIdFromUrl } = require('../online/kouzu')
 
 const FORMATS = ['original', 'mp3', 'm4a', 'opus', 'flac']
 const MP3_BITRATES = ['128', '192', '256', '320']
@@ -82,6 +83,10 @@ function isMonochrome(url) {
   return !!monochromeIdFromUrl(url)
 }
 
+function isKouzu(url) {
+  return !!kouzuIdFromUrl(url)
+}
+
 function isYouTube(url) {
   try {
     const host = new URL(url).hostname.replace(/^www\./, '')
@@ -108,7 +113,7 @@ function isYouTubeMusicPlaylist(value) {
 function buildArgs({ kind, url, outputDir, settings, ffmpeg, format, archivePath, withoutCookies, extraArgs = [], addonSource = false, batchFile = null, playlistTitle = null }) {
   const cookies = cookieArgs(settings, { withoutCookies, url })
   const soundcloud = isSoundCloud(url)
-  const directAudio = (!!addonSource || isMonochrome(url)) && !isYouTube(url) && !soundcloud
+  const directAudio = (!!addonSource || isMonochrome(url) || isKouzu(url)) && !isYouTube(url) && !soundcloud
   const args = [
     ...audioArgs({ ...format, directAudio, soundcloud }),
     ...(directAudio ? [] : ['--embed-thumbnail', '--embed-metadata']),
@@ -147,4 +152,4 @@ function buildArgs({ kind, url, outputDir, settings, ffmpeg, format, archivePath
   return { args, cookies, spawnOptions: runtime.options }
 }
 
-module.exports = { buildArgs, resolveFormat, audioArgs, outputTemplate, isYouTube, isSoundCloud, isMonochrome, youtubeMusicPlaylistId, isYouTubeMusicPlaylist, FORMATS, MP3_BITRATES, TITLE_NOISE }
+module.exports = { buildArgs, resolveFormat, audioArgs, outputTemplate, isYouTube, isSoundCloud, isMonochrome, isKouzu, youtubeMusicPlaylistId, isYouTubeMusicPlaylist, FORMATS, MP3_BITRATES, TITLE_NOISE }

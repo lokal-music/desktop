@@ -1,7 +1,7 @@
 import { fewerRepeatsShuffle, shuffleHistory } from '../fewerRepeatsShuffle.js'
 import { create } from 'zustand'
 import { packQueue, unpackQueue, QUEUE_KEYS } from '../queueStorage.js'
-import { isPlayable } from '../onlineTracks.js'
+import { isPlayable, streamRef } from '../onlineTracks.js'
 import { songKey } from '../recommendations.js'
 import { CROSSFADE_DEFAULTS } from '../audio/crossfade.js'
 import { normalizeReplayGainMode } from '../audio/replayGain.mjs'
@@ -1294,6 +1294,26 @@ export const usePlayerStore = create((set, get) => ({
   // goes on the current entry only. The queue keeps the stations as they are,
   // and nothing else hears about it (it isn't a library song).
   patchStationTrack: (id, patch) => set(state => (state.currentTrack?.id === id ? { currentTrack: { ...state.currentTrack, ...patch } } : {})),
+  patchStreamQuality: (provider, id, quality) => set(state => {
+    if (!provider || !id || !quality || !state.currentTrack) return {}
+    const ref = streamRef(state.currentTrack)
+    if (!ref || ref.provider !== provider || String(ref.id) !== String(id)) return {}
+    const patch = {}
+    if (quality.codec) patch.codec = quality.codec
+    if (quality.lossless === 0 || quality.lossless === 1) patch.lossless = quality.lossless
+    if (quality.bit_depth != null) patch.bit_depth = quality.bit_depth
+    if (quality.sample_rate != null) patch.sample_rate = quality.sample_rate
+    if (quality.bitrate != null) patch.bitrate = quality.bitrate
+    if (!Object.keys(patch).length) return {}
+    const updated = { ...state.currentTrack, ...patch }
+    const patchList = list => Array.isArray(list) ? list.map(item => item?.id === updated.id ? { ...item, ...patch } : item) : list
+    return {
+      currentTrack: updated,
+      queue: patchList(state.queue),
+      shuffleQueue: patchList(state.shuffleQueue),
+      originalQueue: patchList(state.originalQueue),
+    }
+  }),
   syncTrack: (track) => { announceTrackUpdates([track]); set((state) => {
     if (!track?.id) return state
     const syncList = (list) => sanitizeTrackList(Array.isArray(list) ? list.map(item => item?.id === track.id ? { ...item, ...track } : item) : list)

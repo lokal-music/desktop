@@ -65,6 +65,7 @@ export default function SourceIcon({ source, size = 14, className = '', colored 
   if (colored && (source === 'soulseek' || source === 'slsk')) return <Bird {...props} className={`shrink-0 text-blue-400 ${className}`} />
   const Icon = source === 'mobile' ? Smartphone
     : source === 'mono' ? Disc3
+    : source === 'kouzu' ? Disc3
     : source === 'yt' ? YoutubeIcon
     : source === 'soulseek' || source === 'slsk' ? Bird
       : source?.startsWith('a-') ? Puzzle : Globe

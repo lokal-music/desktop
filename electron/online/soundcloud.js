@@ -69,11 +69,38 @@ function runJson(ytdlp, args) {
   })
 }
 
-/** The biggest square cover (t500x500) from yt-dlp's thumbnail list. */
+/** Upgrade a SoundCloud CDN thumbnail URL (e.g. 100x100 -large) to -t500x500. */
+function upgradeSoundCloudArtwork(raw) {
+  if (!raw || typeof raw !== 'string') return null
+  try {
+    const url = new URL(raw)
+    if (!['https:', 'http:'].includes(url.protocol)) return raw
+    const host = url.hostname.toLowerCase()
+    if (host === 'sndcdn.com' || host.endsWith('.sndcdn.com')) {
+      const upgraded = url.pathname.replace(
+        /-(?:mini|tiny|small|badge|t20x20|t50x50|t67x67|large|t200x200|t300x300|crop)\.(jpg|jpeg|png|webp)$/i,
+        '-t500x500.$1',
+      )
+      if (upgraded !== url.pathname) {
+        url.pathname = upgraded
+        return url.href
+      }
+    }
+    return url.href
+  } catch {
+    return raw
+  }
+}
+
+/** The highest-resolution square cover from yt-dlp's thumbnail list. */
 function coverOf(entry) {
   const thumbs = Array.isArray(entry.thumbnails) ? entry.thumbnails : []
-  const pick = thumbs.find(t => t.id === 't500x500') || thumbs.find(t => t.id === 't300x300') || thumbs[thumbs.length - 1]
-  return pick?.url || entry.thumbnail || null
+  const pick =
+    thumbs.find(t => t.id === 'original') ||
+    thumbs.find(t => t.id === 't500x500') ||
+    thumbs.find(t => t.id === 't300x300') ||
+    thumbs[thumbs.length - 1]
+  return upgradeSoundCloudArtwork(pick?.url || entry.thumbnail || null)
 }
 
 /** One search entry as an online result. */
@@ -131,6 +158,39 @@ const MIME_OF_EXT = {
 }
 const safeName = value => String(value || '').replace(/[^\w.-]+/g, '_').slice(0, 80) || 'hls'
 
+/** Honest stream quality metadata from yt-dlp info or a cached HLS filename. */
+function qualityOfStream(info = {}, fallbackExt = '') {
+  const formatId = String(info?.format_id || '').toLowerCase()
+  const acodec = String(info?.acodec || '').toLowerCase()
+  const ext = String(info?.ext || fallbackExt || '').toLowerCase()
+
+  let codec = null
+  if (/mp4a|aac/.test(acodec) || /aac/.test(formatId)) codec = 'aac'
+  else if (/mp3|mpeg/.test(acodec) || /mp3/.test(formatId)) codec = 'mp3'
+  else if (/opus/.test(acodec) || /opus/.test(formatId)) codec = 'opus'
+  else if (/vorbis/.test(acodec) || /vorbis/.test(formatId)) codec = 'vorbis'
+  else if (ext === 'm4a' || ext === 'aac') codec = 'aac'
+  else if (ext === 'mp3') codec = 'mp3'
+  else if (ext === 'opus') codec = 'opus'
+  else if (ext === 'ogg') codec = 'ogg'
+
+  let bitrate = null
+  const abr = Number(info?.abr ?? info?.tbr)
+  if (Number.isFinite(abr) && abr >= 32 && abr <= 2000) {
+    bitrate = Math.round(abr)
+  } else {
+    const idKbps = formatId.match(/(\d{2,3})k\b/)
+    if (idKbps) bitrate = Number(idKbps[1])
+    else if (codec === 'mp3' && /(?:http|hls)_mp3_/.test(formatId)) bitrate = 128
+    else if (codec === 'opus' && /opus_0_0/.test(formatId)) bitrate = 64
+  }
+
+  const asr = Number(info?.asr)
+  const sample_rate = Number.isFinite(asr) && asr >= 8000 && asr <= 768000 ? Math.round(asr) : null
+  if (!codec && !bitrate) return null
+  return { codec, lossless: 0, bit_depth: null, sample_rate, bitrate }
+}
+
 /** A previously joined HLS stream, or null. Prefer full streams over previews. */
 function joinedFile(id) {
   let names
@@ -148,7 +208,13 @@ function joinedFile(id) {
     fs.utimesSync(file, now, now)
   } catch {}
   const ext = path.extname(file).slice(1).toLowerCase()
-  return { file, mime: MIME_OF_EXT[ext] || 'audio/*', preview: /preview/i.test(name) }
+  const formatId = path.basename(name, `.${ext}`).replace(/^sc-\d+-/, '')
+  return {
+    file,
+    mime: MIME_OF_EXT[ext] || 'audio/*',
+    preview: /preview/i.test(name),
+    quality: qualityOfStream({ format_id: formatId, ext }, ext),
+  }
 }
 
 async function fetchChecked(url, headers, fetchImpl, as = 'bytes', signal = null) {
@@ -250,16 +316,17 @@ async function resolveStream(id, { ytdlp, force = false, fetchImpl = globalThis.
       const preview = /preview/i.test(String(info.format_id || ''))
       const ext = String(info.ext || '').toLowerCase()
       const mime = MIME_OF_EXT[ext] || (ext === 'mp3' ? 'audio/mpeg' : 'audio/*')
+      const quality = qualityOfStream(info, ext)
       let stream
       if (/m3u8/i.test(String(info.protocol || ''))) {
         const extension = Object.prototype.hasOwnProperty.call(MIME_OF_EXT, ext) ? ext : 'm4a'
         const suffix = safeName(info.format_id || 'hls')
         const file = path.join(hlsDir(), `sc-${id}-${suffix}.${extension}`)
         await joinHls(info.url, file, { headers: info.http_headers || {}, fetchImpl, signal })
-        stream = { type: 'file', file, headers: {}, mime: MIME_OF_EXT[extension], expiresAt: Date.now() + STREAM_TTL_MS, preview }
+        stream = { type: 'file', file, headers: {}, mime: MIME_OF_EXT[extension], expiresAt: Date.now() + STREAM_TTL_MS, preview, quality }
         try { require('../cache').trim({ keep: [file] }) } catch {}
       } else {
-        stream = { url: info.url, headers: info.http_headers || {}, mime, expiresAt: Date.now() + STREAM_TTL_MS, preview }
+        stream = { url: info.url, headers: info.http_headers || {}, mime, expiresAt: Date.now() + STREAM_TTL_MS, preview, quality }
       }
       if (streamCache.size > 200) streamCache.delete(streamCache.keys().next().value)
       streamCache.set(id, stream)
@@ -270,4 +337,4 @@ async function resolveStream(id, { ytdlp, force = false, fetchImpl = globalThis.
   return job
 }
 
-module.exports = { searchTracks, resolveStream, mapEntry, idFromUrl, trackUrl, hlsPieces, joinHls }
+module.exports = { searchTracks, resolveStream, mapEntry, idFromUrl, trackUrl, hlsPieces, joinHls, upgradeSoundCloudArtwork, qualityOfStream }

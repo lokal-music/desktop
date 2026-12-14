@@ -213,7 +213,7 @@ function createMobileCatalog(db, store) {
           const reusable = existing && (
             !String(existing.file_path || '').startsWith('ghost://') ||
             String(existing.file_path || '').startsWith('ghost://mobile/') ||
-            /^ghost:\/\/(?:youtube\/online\/|soundcloud\/online\/|monochrome\/online\/|addon\/)/.test(String(existing.file_path || ''))
+            /^ghost:\/\/(?:youtube\/online\/|soundcloud\/online\/|monochrome\/online\/|kouzu\/online\/|addon\/)/.test(String(existing.file_path || ''))
           )
           track = reusable ? existing : store.ensureTrack(fields, fields.track_key)
         }

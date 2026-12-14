@@ -30,8 +30,8 @@ const SAVING = new Set(['queued', 'downloading', 'finishing'])
 export default function SaveToLibraryButton({ track, getTrack, source, meta, size = 14, className = '', offerUpgrade = false, replaceTrackId = null, openMenuOnEvent = false, openMenuEventKey = null }) {
   const nav = useNavigate()
   const ref = streamRef(track) || source
-  const url = ref && ['yt', 'sc', 'mono'].includes(ref.provider)
-    ? downloadUrlFor({ file_path: `ghost://${ref.provider === 'sc' ? 'soundcloud' : ref.provider === 'mono' ? 'monochrome' : 'youtube'}/online/${ref.id}` })
+  const url = ref && ['yt', 'sc', 'mono', 'kouzu'].includes(ref.provider)
+    ? downloadUrlFor({ file_path: `ghost://${ref.provider === 'sc' ? 'soundcloud' : ref.provider === 'mono' ? 'monochrome' : ref.provider === 'kouzu' ? 'kouzu' : 'youtube'}/online/${ref.id}` })
     : null
   // The download job: by its URL (YouTube, SoundCloud), or by the id we got
   // back when starting it (addon links change on every request).

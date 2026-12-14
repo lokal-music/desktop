@@ -6,7 +6,7 @@
 import { api } from './api.js'
 import { downloadBatchCurrent } from './downloadCancellation.js'
 
-export const PROVIDER_LABELS = { yt: 'YouTube', sc: 'SoundCloud', mono: 'Monochrome', mobile: 'Mobile' }
+export const PROVIDER_LABELS = { yt: 'YouTube', sc: 'SoundCloud', mono: 'Monochrome', kouzu: 'Kouzu', mobile: 'Mobile' }
 
 /** Is `provider` a user-installed addon ("a-<key>")? */
 export function isAddonProvider(provider) {
@@ -23,17 +23,19 @@ export function isGhostTrack(track) {
   return String(track?.file_path || '').startsWith('ghost://')
 }
 
-/** Where a ghost track can be streamed from: { provider: 'yt' | 'sc', id }, or null. */
+/** Where a ghost track can be streamed from: { provider: 'yt' | 'sc' | 'mono' | 'kouzu', id }, or null. */
 export function streamRef(track) {
   const path = String(track?.file_path || '')
   const fromAddon = path.match(/^ghost:\/\/addon\/([0-9a-f]{10})\/(.+)$/)
   if (fromAddon) {
     try { return { provider: `a-${fromAddon[1]}`, id: decodeURIComponent(fromAddon[2]) } } catch { return null }
   }
-  const own = path.match(/^ghost:\/\/(youtube|soundcloud|monochrome)\/online\/([\w-]+)$/)
-  if (own) return { provider: own[1] === 'youtube' ? 'yt' : own[1] === 'soundcloud' ? 'sc' : 'mono', id: own[2] }
+  const own = path.match(/^ghost:\/\/(youtube|soundcloud|monochrome|kouzu)\/online\/([\w-]+)$/)
+  if (own) return { provider: own[1] === 'youtube' ? 'yt' : own[1] === 'soundcloud' ? 'sc' : own[1] === 'monochrome' ? 'mono' : 'kouzu', id: own[2] }
   if (!path.startsWith('ghost://')) return null
   const url = String(track?.source_url || '')
+  const kouzu = url.match(/^https:\/\/data\.kouzu\.in\/api\/v1\/stream(?:\/lossless|\/aac|\/play)?\/?\?(?:.*&)?(?:id|videoId)=([\w-]{11})(?:&|$)/i)
+  if (kouzu) return { provider: 'kouzu', id: kouzu[1] }
   const yt = url.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/)|youtu\.be\/)([\w-]{11})/)
   if (yt) return { provider: 'yt', id: yt[1] }
   const sc = url.match(/api\.soundcloud\.com\/tracks\/(?:soundcloud(?:%3A|:)tracks(?:%3A|:))?(\d+)/i)
@@ -61,14 +63,14 @@ export function streamLabel(track) {
 
 /**
  * An online song, the same whichever link it's reached by: "yt:<id>",
- * "sc:<id>", "a-<key>:<id>" (a download keeps it as its sourceRef).
+ * "sc:<id>", "kouzu:<id>", "a-<key>:<id>" (a download keeps it as its sourceRef).
  */
 export function sourceRefKey(ref) {
   return ref?.provider && ref?.id ? `${ref.provider}:${ref.id}` : null
 }
 
 // Where a downloaded song came from (tracks.download_source).
-const DOWNLOAD_SOURCE_LABELS = { yt: 'YouTube', sc: 'SoundCloud', mono: 'Monochrome', soulseek: 'Soulseek', web: 'Web' }
+const DOWNLOAD_SOURCE_LABELS = { yt: 'YouTube', sc: 'SoundCloud', mono: 'Monochrome', kouzu: 'Kouzu', soulseek: 'Soulseek', web: 'Web' }
 let addonNames = null
 if (typeof window !== 'undefined') window.addEventListener('lokal:addons-changed', () => { addonNames = null })
 
@@ -125,13 +127,15 @@ export function downloadUrlFor(track) {
   const ref = streamRef(track)
   if (!ref || isAddonProvider(ref.provider)) return null // addons: resolved when saving
   if (ref.provider === 'mono') return /^\d{15,20}$/.test(ref.id) ? `https://apiv2.monochrome.st/default/track/${ref.id}` : null
+  if (ref.provider === 'kouzu') return /^[\w-]{11}$/.test(ref.id) ? `https://data.kouzu.in/api/v1/stream/lossless?id=${ref.id}` : null
   return ref.provider === 'sc' ? `https://api.soundcloud.com/tracks/${ref.id}` : `https://music.youtube.com/watch?v=${ref.id}`
 }
 
 /** Rebuild a download URL for a local file that was downloaded from a known source. */
 export function missingTrackDownloadUrl(track) {
-  const match = String(track?.source_ref || '').match(/^(yt|sc|mono):(.+)$/)
+  const match = String(track?.source_ref || '').match(/^(yt|sc|mono|kouzu):(.+)$/)
   if (match?.[1] === 'mono') return /^\d{15,20}$/.test(match[2]) ? `https://apiv2.monochrome.st/default/track/${match[2]}` : null
+  if (match?.[1] === 'kouzu') return /^[\w-]{11}$/.test(match[2]) ? `https://data.kouzu.in/api/v1/stream/lossless?id=${match[2]}` : null
   if (match) return match[1] === 'sc'
     ? `https://api.soundcloud.com/tracks/${match[2]}`
     : `https://music.youtube.com/watch?v=${match[2]}`
@@ -164,6 +168,7 @@ export async function saveToLibrary(track, extra = {}) {
   }
   if (!url) return { error: 'Not a streamed song' }
   if (!isCurrent()) return { cancelled: true }
+  const needsExplicitTags = !!(ref && (isAddonProvider(ref.provider) || ref.provider === 'mono' || ref.provider === 'kouzu'))
   return api.downloadYT(url, {
     title: [track.artist, track.title].filter(Boolean).join(' - ') || undefined,
     thumbnail: track.artwork_url || undefined,
@@ -184,7 +189,7 @@ export async function saveToLibrary(track, extra = {}) {
         ? 'DOLBY_ATMOS' : extra.addonQuality,
       explicitAtmosDownload: extra.downloadAtmos === true,
     } : {}),
-    // Monochrome also serves bare FLAC URLs without embedded song tags.
+    // Monochrome and Kouzu also serve bare FLAC streams without embedded song tags.
     // Preserve the catalogue title, artist, album and cover as real file tags.
     // An addon's file is a bare audio link, without tags: name and tag it
     // from what the addon said (only where the file has nothing).
@@ -193,11 +198,11 @@ export async function saveToLibrary(track, extra = {}) {
           title: extra.tags?.title || track.title || undefined,
           artist: extra.tags?.artist || track.artist || undefined,
           album: extra.tags?.album || track.album || undefined,
-          cover: ref && (isAddonProvider(ref.provider) || ref.provider === 'mono')
+          cover: needsExplicitTags
             ? (extra.tags?.cover || (/^https:\/\//.test(String(track.artwork_url || '')) ? track.artwork_url : undefined))
             : undefined,
-          // Addon metadata may include details the playlist ghost did not have.
-          ...(ref && isAddonProvider(ref.provider) ? {
+          // Addon/Kouzu metadata may include details the playlist ghost did not have.
+          ...(needsExplicitTags ? {
             year: extra.tags?.year || track.year || undefined,
             track: extra.tags?.track || track.track_num || undefined,
             disc: extra.tags?.disc || track.disc_num || undefined,
@@ -205,7 +210,7 @@ export async function saveToLibrary(track, extra = {}) {
             genre: extra.tags?.genre || track.genre || undefined,
           } : {}),
         }
-      : (ref && (isAddonProvider(ref.provider) || ref.provider === 'mono')
+      : (needsExplicitTags
           ? {
               title: track.title || undefined, artist: track.artist || undefined, album: track.album || undefined,
               cover: /^https:\/\//.test(String(track.artwork_url || '')) ? track.artwork_url : undefined,

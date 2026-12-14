@@ -83,7 +83,11 @@ export default function StreamLoadingToast() {
     const onStreamStartup = window.electron?.onStreamStartup?.(signal => {
       const state = usePlayerStore.getState()
       const ref = streamRef(state.currentTrack)
-      if (!ref || state.streamLoading?.generation !== streamLoadKey(state)) return
+      if (!ref) return
+      if (signal?.quality && ref.provider === signal.provider && String(ref.id) === String(signal.id)) {
+        state.patchStreamQuality?.(signal.provider, signal.id, signal.quality)
+      }
+      if (state.streamLoading?.generation !== streamLoadKey(state)) return
       const key = `${ref.provider}:${ref.id}`
       const next = acceptStreamSignal(state.streamLoading, signal, key)
       if (next) state.setStreamLoading(next)

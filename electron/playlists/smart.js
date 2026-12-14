@@ -22,7 +22,7 @@ const SORTS = {
   random: 'RANDOM()',
 }
 const MAX_LIMIT = 5000
-const SOURCES = ['local', 'yt', 'sc', 'mono', 'soulseek', 'addon', 'web', 'mobile', 'mobile-downloads']
+const SOURCES = ['local', 'yt', 'sc', 'mono', 'kouzu', 'soulseek', 'addon', 'web', 'mobile', 'mobile-downloads']
 const TIERS = ['hires', 'lossless', 'high', 'low', 'suspect']
 
 const like = (text) => `%${String(text).replace(/[\\%_]/g, char => `\\${char}`)}%`

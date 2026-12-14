@@ -29,7 +29,7 @@ function streamOptions() {
   const all = settings()
   // Only YouTube streams go through yt-dlp with cookies.
   const cookies = cookieArgs(all, { url: 'https://music.youtube.com/' })
-  return { db: getDB(), quality: all.online_quality === 'saver' ? 'saver' : 'best', ytdlp: ytdlp(), cookieArgs: cookies.args, cookieBrowser: cookies.usedBrowser }
+  return { db: getDB(), quality: all.online_quality === 'saver' ? 'saver' : 'best', ytdlp: ytdlp(), cookieArgs: cookies.args, cookieBrowser: cookies.usedBrowser, kouzuApiKey: all.kouzu_api_key || '' }
 }
 
 function accountCookies() {
@@ -73,7 +73,7 @@ router.get('/search', async (req, res) => {
   const q = String(req.query.q || '').slice(0, 200)
   const provider = sources.providerOf(String(req.query.provider || '')) ? String(req.query.provider) : 'yt'
   try {
-    res.json(await sources.search(provider, q, { db: getDB(), ytdlp: ytdlp(), fallbackSearch: youtubeFallback }))
+    res.json(await sources.search(provider, q, { db: getDB(), ytdlp: ytdlp(), fallbackSearch: youtubeFallback, kouzuApiKey: settings().kouzu_api_key || '' }))
   } catch (e) {
     res.json({ error: e.message, results: [] })
   }
@@ -82,12 +82,40 @@ router.get('/search', async (req, res) => {
 // The sources the search page can switch between: built-in ones, then addons.
 router.get('/providers', (req, res) => {
   sources.addons.refreshManifests(getDB()).catch(() => {})
+  const saved = settings()
+  const kouzuEnabled = saved.kouzu_enabled === '1' && !!String(saved.kouzu_api_key || '').trim()
   res.json([
     { id: 'yt', label: 'YouTube Music' },
     { id: 'sc', label: 'SoundCloud' },
     { id: 'mono', label: 'Monochrome' },
+    ...(kouzuEnabled ? [{ id: 'kouzu', label: 'Kouzu' }] : []),
     ...sources.addons.searchable(getDB()).map(a => ({ id: a.provider, label: a.name, icon: a.icon, addon: true, package: a.kind === 'spotiflac', needsSetup: a.kind === 'spotiflac' && !!a.access && !a.access.ready, filters: a.searchFilters, album: a.resources.includes('album'), artist: a.resources.includes('artist') })),
   ])
+})
+
+router.post('/kouzu/check', async (req, res) => {
+  const kouzu = require('../../electron/online/kouzu')
+  const candidate = req.body?.apiKey != null ? kouzu.normalizeApiKey(req.body.apiKey) : kouzu.normalizeApiKey(settings().kouzu_api_key)
+  const check = await kouzu.checkApiKey(candidate)
+  if (check.ok && req.body?.apiKey != null) {
+    const stmt = getDB().prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)')
+    getDB().transaction(() => {
+      stmt.run('kouzu_api_key', candidate)
+      stmt.run('kouzu_enabled', '1')
+    })()
+    kouzu.clearCache()
+  }
+  res.json(check)
+})
+
+router.post('/kouzu/disconnect', (req, res) => {
+  const kouzu = require('../../electron/online/kouzu')
+  kouzu.clearCache()
+  getDB().transaction(() => {
+    getDB().prepare('DELETE FROM settings WHERE key IN (?, ?)').run('kouzu_api_key', 'kouzu_account')
+    getDB().prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('kouzu_enabled', '0')
+  })()
+  res.json({ ok: true })
 })
 
 router.get('/account', async (req, res) => res.json(await youtube.fetchAccountData({ cookies: accountCookies(), force: req.query?.force === '1' }).catch(e => ({ error: e.message }))))
@@ -143,7 +171,8 @@ router.post('/prepare/:provider/:id', async (req, res) => {
     const key = sources.addons.keyOfProvider(req.params.provider)
     if (key && sources.addons.packageService(getDB()).find(key)) return res.json(require('../../electron/spotiflac/media').prepare(getDB(), key, req.params.id, { force: req.query.force === '1' }))
     const stream = await sources.resolveStream(req.params.provider, req.params.id, { ...streamOptions(), force: req.query.force === '1' })
-    res.json({ ok: true, preview: !!stream.preview })
+    if (stream?.quality) sources.updateOnlineStreamQuality(getDB(), req.params.provider, req.params.id, stream.quality)
+    res.json({ ok: true, preview: !!stream.preview, quality: stream?.quality || null })
   } catch (e) { res.json({ error: e.message }) }
 })
 
@@ -155,7 +184,8 @@ router.get('/stream/:provider/:id', async (req, res) => {
   const gone = new AbortController()
   req.on('close', () => { if (!res.writableEnded) gone.abort() })
   try {
-    const { res: r, mime } = await sources.fetchStream(req.params.provider, req.params.id, { ...streamOptions(), range: req.headers.range, signal: gone.signal })
+    const { res: r, mime, quality } = await sources.fetchStream(req.params.provider, req.params.id, { ...streamOptions(), range: req.headers.range, signal: gone.signal })
+    if (quality) sources.updateOnlineStreamQuality(getDB(), req.params.provider, req.params.id, quality)
     upstream = r
     res.status(r.status)
     for (const name of PASS_HEADERS) { const v = r.headers.get(name); if (v) res.setHeader(name, v) }

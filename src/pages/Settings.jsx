@@ -24,6 +24,7 @@ import { peekCache, writeCache, usePageReady } from '../pageCache'
 import { useLibraryJobs, startLyricsIndex, cancelLyricsIndex, startGenres, readGenresStatus } from '../libraryJobs'
 import SectionSwap, { ReadyWhen } from '../components/SectionSwap'
 import AddonsSettings from '../components/AddonsSettings'
+import KouzuSettings from '../components/KouzuSettings'
 import ProviderConnections from '../components/ProviderConnections'
 import { DEFAULT_DISCORD_CLIENT_ID } from '../discord'
 import PlaybackSourceSettings from '../components/PlaybackSourceSettings'
@@ -2290,6 +2291,18 @@ activeCategory === 'data' ? usersTried
           </select>
         </Row>
         {settings.global_catalogue_source === 'spotify' && !settings.spotify_sp_dc && <p className="text-xs text-muted">{t("Spotify needs a connected account in Integrations. Until then, Global results use Apple Music.")}</p>}
+      </Section>
+      )}
+      {inCategory('addons') && (
+      <Section title={t("Kouzu (Muzo Data)")}>
+        <KouzuSettings
+          settings={settings}
+          setSetting={set}
+          reloadSettings={async () => {
+            const next = await api.getSettings().catch(() => null)
+            if (next && !next.error) setSettings(prev => ({ ...prev, ...next }))
+          }}
+        />
       </Section>
       )}
       {inCategory('addons') && (

@@ -78,6 +78,7 @@ function streamOptions() {
     ytdlp: findYtDlp(), cookieArgs: cookies.args, cookieBrowser: cookies.usedBrowser,
     // Settings -> Playback -> Fast YouTube Playback (on unless turned off).
     fast: all.yt_fast_engine === '0' ? null : require('../online/youtubeFast'),
+    kouzuApiKey: all.kouzu_api_key || '',
   }
 }
 
@@ -110,6 +111,7 @@ async function search(query, provider = 'yt', options = {}) {
     const result = await sources.search(sources.providerOf(provider) ? provider : 'yt', query, {
       db: getDB(), ytdlp: findYtDlp(), fetchImpl: auth.fetchImpl,
       fallbackSearch: youtubeFallback, addonTimeoutMs, onDiagnostic,
+      kouzuApiKey: settings().kouzu_api_key || '',
     })
     onDiagnostic?.({ event: 'search-finished', count: result?.results?.length || 0,
       withArtwork: result?.results?.filter(track => !!track.thumbnail).length || 0,
@@ -125,10 +127,13 @@ async function search(query, provider = 'yt', options = {}) {
 
 /** Built-in sources, then the user's enabled addons that can search and stream. */
 function providers() {
+  const saved = settings()
+  const kouzuEnabled = saved.kouzu_enabled === '1' && !!String(saved.kouzu_api_key || '').trim()
   return [
     { id: 'yt', label: 'YouTube Music' },
     { id: 'sc', label: 'SoundCloud' },
     { id: 'mono', label: 'Monochrome' },
+    ...(kouzuEnabled ? [{ id: 'kouzu', label: 'Kouzu' }] : []),
     ...sources.addons.searchable(getDB()).map(a => {
       const selected = a.kind === 'mornye' && a.qualityOptions?.find(q => q.id === a.settings?.downloadQuality)
       const spatial = !!selected && (
@@ -412,6 +417,63 @@ function registerOnlineHandlers(ipcMain) {
     require('../online/videoPreview').animatedPreview(String(videoId || ''), String(query || ''), { force: force === true }).catch(() => null))
   ipcMain.handle('musicVideo:cancelIndex', () => { if (videoIndexJob) videoIndexJob.cancelled = true })
   ipcMain.handle('musicVideo:indexStatus', () => videoIndexStatus)
+  ipcMain.handle('online:kouzuConnect', async () => {
+    const kouzu = require('../online/kouzu')
+    const { shell } = require('electron')
+    try {
+      const result = await kouzu.connectWithOAuth({
+        openUrl: url => shell.openExternal(url),
+      })
+      const stmt = getDB().prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)')
+      getDB().transaction(() => {
+        stmt.run('kouzu_api_key', result.apiKey)
+        stmt.run('kouzu_enabled', '1')
+        if (result.user?.username || result.user?.email) {
+          stmt.run('kouzu_account', String(result.user.username || result.user.email).slice(0, 200))
+        }
+      })()
+      const usage = await kouzu.checkApiKey(result.apiKey).catch(() => null)
+      return {
+        ok: true,
+        user: result.user || null,
+        isNewUser: !!result.isNewUser,
+        usage: usage?.ok ? usage : null,
+      }
+    } catch (error) {
+      return { ok: false, error: safeStreamError(error) }
+    }
+  })
+  ipcMain.handle('online:kouzuCancelConnect', () => {
+    require('../online/kouzu').cancelOAuthConnect()
+    return { ok: true }
+  })
+  ipcMain.handle('online:kouzuCheckKey', async (_, apiKey) => {
+    const kouzu = require('../online/kouzu')
+    const candidate = apiKey != null ? kouzu.normalizeApiKey(apiKey) : kouzu.normalizeApiKey(settings().kouzu_api_key)
+    const check = await kouzu.checkApiKey(candidate)
+    if (check.ok && apiKey != null) {
+      const stmt = getDB().prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)')
+      getDB().transaction(() => {
+        stmt.run('kouzu_api_key', candidate)
+        stmt.run('kouzu_enabled', '1')
+      })()
+      kouzu.clearCache()
+    }
+    return check
+  })
+  ipcMain.handle('online:kouzuDisconnect', () => {
+    const kouzu = require('../online/kouzu')
+    kouzu.cancelOAuthConnect()
+    kouzu.clearCache()
+    const del = getDB().prepare('DELETE FROM settings WHERE key = ?')
+    const setStmt = getDB().prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)')
+    getDB().transaction(() => {
+      del.run('kouzu_api_key')
+      del.run('kouzu_account')
+      setStmt.run('kouzu_enabled', '0')
+    })()
+    return { ok: true }
+  })
   ipcMain.handle('online:prepare', async (_, provider, id, force = false, options = {}) => {
     const diagnostic = streamDiagnostic(provider, id)
     logAddonStream(diagnostic, 'prepare-start', { forced: !!force, automatic: options?.automatic === true })
@@ -424,8 +486,12 @@ function registerOnlineHandlers(ipcMain) {
       const stream = await sources.resolveStream(provider, id, { ...streamOptions(), force: !!force, addonTimeoutMs,
         onDiagnostic: ({ event, ...details }) => logAddonStream(diagnostic, event, details),
       })
+      if (stream?.quality) {
+        sources.updateOnlineStreamQuality(getDB(), provider, id, stream.quality)
+        emitStreamStartup({ provider, id, phase: 'quality', quality: stream.quality })
+      }
       logAddonStream(diagnostic, 'prepared', { transport: stream.type || 'url' })
-      return { ok: true, preview: !!stream.preview }
+      return { ok: true, preview: !!stream.preview, quality: stream?.quality || null }
     } catch (e) {
       logAddonStream(diagnostic, 'prepare-failed', { error: safeStreamError(e) }, 'warn')
       return { error: e.message }
@@ -1069,11 +1135,14 @@ function registerStreamProtocol(protocol, net) {
       // Only the renderer's currently selected source can show these events.
       report('resolving')
       logAddonStream(diagnostic, 'request', { method: request.method, range: range || null })
-      const { res, mime } = await sources.fetchStream(provider, id, {
+      const { res, mime, quality } = await sources.fetchStream(provider, id, {
         ...streamOptions(), range, signal: upstream.signal, fetchImpl,
         onPhase: phase => report(phase),
         onDiagnostic: ({ event, ...details }) => logAddonStream(diagnostic, event, details),
       })
+      if (quality) {
+        sources.updateOnlineStreamQuality(getDB(), provider, id, quality)
+      }
       const headers = new Headers()
       for (const name of PASS_HEADERS) { const v = res.headers.get(name); if (v) headers.set(name, v) }
       const upstreamType = res.headers.get('content-type')
@@ -1090,7 +1159,7 @@ function registerStreamProtocol(protocol, net) {
         acceptRanges: res.headers.get('accept-ranges') || null,
         durationMs: Date.now() - startedAt,
       }, res.ok ? 'info' : 'warn')
-      report(res.ok ? 'headers' : 'error', { status: res.status })
+      report(res.ok ? 'headers' : 'error', { status: res.status, ...(quality ? { quality } : {}) })
       const total = Number(res.headers.get('content-length'))
       const sourceBody = sources.cancellableBody(
         res.body, () => upstream.abort(),

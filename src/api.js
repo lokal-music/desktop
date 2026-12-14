@@ -462,6 +462,10 @@ export const api = {
     } finally { options.signal?.removeEventListener('abort', abort) }
   },
   onlineProviders: () => isE() ? el().onlineProviders() : apiFetch('/online/providers'),
+  kouzuConnect: () => isE() ? el().kouzuConnect() : Promise.resolve({ error: 'Use desktop app or paste API key manually.' }),
+  kouzuCancelConnect: () => isE() ? el().kouzuCancelConnect() : Promise.resolve({ ok: true }),
+  kouzuCheckKey: (apiKey) => isE() ? el().kouzuCheckKey(apiKey) : apiFetch('/online/kouzu/check', { method: 'POST', body: { apiKey } }),
+  kouzuDisconnect: () => isE() ? el().kouzuDisconnect() : apiFetch('/online/kouzu/disconnect', { method: 'POST' }),
   // A streamed song's genre (looked up when it has none), or null.
   onlineGenre: (trackId) => isE() ? el().onlineGenre(trackId) : apiFetch(`/online/genre/${encodeURIComponent(trackId)}`).then(r => r?.genre || null),
   // A misspelt search's correction: { corrected, source } (corrected null when none).

@@ -17,14 +17,16 @@ const crypto = require('crypto')
 const yt = require('./youtube')
 const sc = require('./soundcloud')
 const mono = require('./monochrome')
+const kouzu = require('./kouzu')
 const addons = require('./addons')
 
 const PROVIDERS = {
   yt: { id: 'yt', label: 'YouTube Music', platform: 'youtube', idPattern: /^[\w-]{11}$/, sourceUrl: id => `https://music.youtube.com/watch?v=${id}` },
   sc: { id: 'sc', label: 'SoundCloud', platform: 'soundcloud', idPattern: /^\d{1,20}$/, sourceUrl: id => sc.trackUrl(id) },
   mono: { id: 'mono', label: 'Monochrome', platform: 'monochrome', idPattern: mono.TRACK_ID, sourceUrl: id => mono.trackUrl(id) },
+  kouzu: { id: 'kouzu', label: 'Kouzu', platform: 'kouzu', idPattern: kouzu.TRACK_ID, sourceUrl: id => kouzu.trackUrl(id) },
 }
-const PLATFORM_TO_PROVIDER = { youtube: 'yt', soundcloud: 'sc', monochrome: 'mono' }
+const PLATFORM_TO_PROVIDER = { youtube: 'yt', soundcloud: 'sc', monochrome: 'mono', kouzu: 'kouzu' }
 
 /** A built-in provider, or an addon provider ("a-<key>"), or null. */
 function providerOf(id) {
@@ -51,11 +53,12 @@ function fromYouTube(r) {
  * YouTube search through yt-dlp if YouTube Music can't be reached.
  * @param fallbackSearch (query) => Promise<results in the yt shape>, optional
  */
-async function search(provider, query, { db, ytdlp, fetchImpl, fallbackSearch, limit = 10, addonTimeoutMs, onDiagnostic } = {}) {
+async function search(provider, query, { db, ytdlp, fetchImpl, fallbackSearch, limit = 10, addonTimeoutMs, onDiagnostic, kouzuApiKey } = {}) {
   const key = addons.keyOfProvider(provider)
   if (key) return { results: await addons.search(db, key, query, { fetchImpl, limit: 20, timeoutMs: addonTimeoutMs, onDiagnostic }) }
   if (provider === 'sc') return { results: await sc.searchTracks(query, { ytdlp, limit }) }
   if (provider === 'mono') return { results: await mono.searchTracks(query, { limit, fetchImpl }) }
+  if (provider === 'kouzu') return { results: await kouzu.searchTracks(query, { limit, fetchImpl, apiKey: kouzuApiKey || '' }) }
   try {
     return { results: (await yt.searchSongs(query, { limit, fetchImpl })).map(fromYouTube) }
   } catch (e) {
@@ -72,6 +75,7 @@ function resolveStream(provider, id, opts = {}) {
   const key = addons.keyOfProvider(provider)
   if (key) return addons.resolveStream(opts.db, key, id, { force: opts.force, download: opts.download, fetchImpl: opts.addonFetch, signal: opts.signal, timeoutMs: opts.addonTimeoutMs, onDiagnostic: opts.onDiagnostic })
   if (provider === 'mono') return mono.resolveStream(id)
+  if (provider === 'kouzu') return kouzu.resolveStream(id, { apiKey: opts.kouzuApiKey || '', quality: opts.quality, force: opts.force, fetchImpl: opts.fetchImpl, signal: opts.signal })
   return provider === 'sc' ? sc.resolveStream(id, opts) : yt.resolveStream(id, opts)
 }
 
@@ -141,7 +145,22 @@ async function fetchStream(provider, id, { range, fetchImpl = fetch, signal, ...
       // at a time, each checked like the addon's own URLs (https, or http on
       // this machine / network only). Built-in providers fetch directly.
       if (addons.keyOfProvider(provider)) return { stream, res: await fetchAddonMedia(stream.url, { fetchImpl, headers, signal }) }
-      return { stream, res: await fetchImpl(stream.url, { headers, signal }) }
+      const candidates = [stream.url, ...(Array.isArray(stream.fallbackUrls) ? stream.fallbackUrls : [])]
+      let res = null
+      let lastErr = null
+      for (let i = 0; i < candidates.length; i++) {
+        try {
+          res = await fetchImpl(candidates[i], { headers, signal })
+          if (res.ok || res.status === 206 || i === candidates.length - 1) return { stream, res }
+          if (res.status === 401 && provider !== 'kouzu') return { stream, res }
+          try { await res.body?.cancel?.() } catch {}
+        } catch (err) {
+          lastErr = err
+          if (signal?.aborted || i === candidates.length - 1) throw err
+        }
+      }
+      if (lastErr) throw lastErr
+      return { stream, res }
     } catch (error) {
       throw withStreamErrorStage(error, 'media-fetch')
     }
@@ -155,7 +174,7 @@ async function fetchStream(provider, id, { range, fetchImpl = fetch, signal, ...
     try { await res.body?.cancel?.() } catch {}
     ;({ stream, res } = await attempt(true))
   }
-  return { res, mime: stream.mime, preview: !!stream.preview }
+  return { res, mime: stream.mime, preview: !!stream.preview, quality: stream.quality || null }
 }
 
 /**
@@ -212,12 +231,14 @@ function streamRef(track) {
   if (fromAddon) {
     try { return { provider: addons.providerFor(fromAddon[1]), id: decodeURIComponent(fromAddon[2]) } } catch { return null }
   }
-  const own = path.match(/^ghost:\/\/(youtube|soundcloud|monochrome)\/online\/([\w-]+)$/)
+  const own = path.match(/^ghost:\/\/(youtube|soundcloud|monochrome|kouzu)\/online\/([\w-]+)$/)
   if (own) {
     const provider = PLATFORM_TO_PROVIDER[own[1]]
     return validId(provider, own[2]) ? { provider, id: own[2] } : null
   }
   if (!path.startsWith('ghost://')) return null
+  const kouzuId = kouzu.idFromUrl(track?.source_url)
+  if (kouzuId) return { provider: 'kouzu', id: kouzuId }
   const videoId = yt.videoIdFromUrl(track?.source_url)
   if (videoId) return { provider: 'yt', id: videoId }
   const trackId = sc.idFromUrl(track?.source_url)
@@ -228,9 +249,11 @@ function streamRef(track) {
 
 /**
  * What a download URL points at, to check that a download really is the
- * song a ghost track stands for: "yt:<videoId>", "sc:<trackId>", or null.
+ * song a ghost track stands for: "yt:<videoId>", "sc:<trackId>", "kouzu:<videoId>", or null.
  */
 function sourceIdentity(url) {
+  const kouzuId = kouzu.idFromUrl(url)
+  if (kouzuId) return `kouzu:${kouzuId}`
   const videoId = yt.videoIdFromUrl(url)
   if (videoId) return `yt:${videoId}`
   const trackId = sc.idFromUrl(url)
@@ -530,6 +553,33 @@ function saveOnlineTracks(db, items = []) {
   return run(Array.isArray(items) ? items.slice(0, 100) : [])
 }
 
+/** Update a ghost track's quality fields from a resolved stream (codec, bitrate, bit depth, sample rate). */
+function updateOnlineStreamQuality(db, provider, id, quality) {
+  if (!db || !quality || !validId(provider, id)) return false
+  try {
+    require('../quality').ensureColumns(db)
+    const trackId = onlineTrackId(provider, id)
+    const codec = typeof quality.codec === 'string' && quality.codec.trim() ? quality.codec.trim().toLowerCase().slice(0, 32) : null
+    const lossless = quality.lossless === 1 || quality.lossless === 0 ? quality.lossless : null
+    const bit_depth = Number.isInteger(Number(quality.bit_depth)) && Number(quality.bit_depth) >= 8 && Number(quality.bit_depth) <= 64 ? Number(quality.bit_depth) : null
+    const sample_rate = Number.isInteger(Number(quality.sample_rate)) && Number(quality.sample_rate) >= 8000 && Number(quality.sample_rate) <= 768000 ? Number(quality.sample_rate) : null
+    const bitrate = Number.isFinite(Number(quality.bitrate)) && Number(quality.bitrate) >= 32 && Number(quality.bitrate) <= 10000 ? Math.round(Number(quality.bitrate)) : null
+    if (!codec && lossless == null && !bit_depth && !sample_rate && !bitrate) return false
+    const result = db.prepare(`
+      UPDATE tracks SET
+        codec = COALESCE(?, codec),
+        lossless = COALESCE(?, lossless),
+        bit_depth = COALESCE(?, bit_depth),
+        sample_rate = COALESCE(?, sample_rate),
+        bitrate = COALESCE(?, bitrate)
+      WHERE id = ? AND file_path LIKE 'ghost://%'
+    `).run(codec, lossless, bit_depth, sample_rate, bitrate, trackId)
+    return result.changes > 0
+  } catch {
+    return false
+  }
+}
+
 /**
  * Forget online songs nobody kept: played from a search but never liked,
  * added to a playlist or listened to for long enough to count, after a week.
@@ -541,7 +591,7 @@ function pruneOnlineTracks(db, maxAgeMs = 7 * 24 * 3600 * 1000) {
     const prune = db.transaction((cutoff) => {
       const ids = db.prepare(`
         SELECT id FROM tracks
-        WHERE (file_path LIKE 'ghost://youtube/online/%' OR file_path LIKE 'ghost://soundcloud/online/%' OR file_path LIKE 'ghost://monochrome/online/%' OR file_path LIKE 'ghost://addon/%')
+        WHERE (file_path LIKE 'ghost://youtube/online/%' OR file_path LIKE 'ghost://soundcloud/online/%' OR file_path LIKE 'ghost://monochrome/online/%' OR file_path LIKE 'ghost://kouzu/online/%' OR file_path LIKE 'ghost://addon/%')
           AND COALESCE(last_modified, 0) < ?
           AND id NOT IN (SELECT track_id FROM playlist_tracks)
           AND id NOT IN (SELECT track_id FROM user_likes)
@@ -576,6 +626,6 @@ module.exports = {
   cancellableBody,
   PROVIDERS, providerOf, validId, ghostPath, addons,
   search, resolveStream, fetchStream, addonDownloadRequest,
-  onlineTrackId, streamRef, sourceIdentity, saveOnlineTracks, pruneOnlineTracks, streamedTwins,
+  onlineTrackId, streamRef, sourceIdentity, saveOnlineTracks, updateOnlineStreamQuality, pruneOnlineTracks, streamedTwins,
   sameSong, sourceRefOf, sourceRefOfTrack, libraryCopyOf, libraryTrackId, songIds, toggleSongLike, setSongLike, foldStreamedLikes,
 }
