@@ -59,6 +59,10 @@ function runJson(ytdlp, args) {
       clearTimeout(timer)
       try { resolve(JSON.parse(out.trim().split('\n').pop())) } catch {
         const line = String(err).split('\n').reverse().find(l => /ERROR:/.test(l))
+        if (line && /DRM protected/i.test(line)) {
+          reject(new Error('This SoundCloud track is DRM-protected and cannot be streamed or downloaded.'))
+          return
+        }
         reject(new Error(line ? line.replace(/^.*?ERROR:\s*/, '').slice(0, 200) : 'SoundCloud did not answer.'))
       }
     })

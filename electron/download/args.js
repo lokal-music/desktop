@@ -12,6 +12,7 @@ const path = require('path')
 const crypto = require('crypto')
 const { cookieArgs } = require('../ipc/ytCookies')
 const { jsRuntime } = require('../online/jsRuntime')
+const { idFromUrl: monochromeIdFromUrl } = require('../online/monochrome')
 
 const FORMATS = ['original', 'mp3', 'm4a', 'opus', 'flac']
 const MP3_BITRATES = ['128', '192', '256', '320']
@@ -25,16 +26,17 @@ function resolveFormat(opts = {}, settings = {}) {
   return { format, quality }
 }
 
-function audioArgs({ format, quality, directAudio = false }) {
-  // Direct addon audio already has its container. Original downloads need no
-  // extraction, and the addon metadata is written by Lokal's file tagger.
+function audioArgs({ format, quality, directAudio = false, soundcloud = false }) {
+  // Direct addon/Monochrome audio already has its container. Original downloads need no
+  // extraction, and the source metadata is written by Lokal's file tagger.
   if (directAudio && format === 'original') return []
+  const best = soundcloud ? 'bestaudio[format_id!*=preview]/bestaudio/best' : 'bestaudio/best'
   switch (format) {
-    case 'original': return ['-f', 'bestaudio/best', '-x', '--audio-format', 'best', '--audio-quality', '0']
-    case 'm4a': return ['-f', 'bestaudio[ext=m4a]/bestaudio/best', '-x', '--audio-format', 'm4a', '--audio-quality', '0']
-    case 'opus': return ['-f', 'bestaudio[acodec=opus]/bestaudio/best', '-x', '--audio-format', 'opus', '--audio-quality', '0']
-    case 'flac': return ['-f', 'bestaudio/best', '-x', '--audio-format', 'flac']
-    default: return ['-f', 'bestaudio/best', '-x', '--audio-format', 'mp3', '--audio-quality', `${quality}K`]
+    case 'original': return ['-f', best, '-x', '--audio-format', 'best', '--audio-quality', '0']
+    case 'm4a': return ['-f', soundcloud ? 'bestaudio[ext=m4a][format_id!*=preview]/bestaudio[format_id!*=preview]/bestaudio/best' : 'bestaudio[ext=m4a]/bestaudio/best', '-x', '--audio-format', 'm4a', '--audio-quality', '0']
+    case 'opus': return ['-f', soundcloud ? 'bestaudio[acodec=opus][format_id!*=preview]/bestaudio[format_id!*=preview]/bestaudio/best' : 'bestaudio[acodec=opus]/bestaudio/best', '-x', '--audio-format', 'opus', '--audio-quality', '0']
+    case 'flac': return ['-f', best, '-x', '--audio-format', 'flac']
+    default: return ['-f', best, '-x', '--audio-format', 'mp3', '--audio-quality', `${quality}K`]
   }
 }
 
@@ -76,6 +78,10 @@ function isSoundCloud(url) {
   } catch { return /soundcloud\.com/i.test(String(url || '')) }
 }
 
+function isMonochrome(url) {
+  return !!monochromeIdFromUrl(url)
+}
+
 function isYouTube(url) {
   try {
     const host = new URL(url).hostname.replace(/^www\./, '')
@@ -101,9 +107,10 @@ function isYouTubeMusicPlaylist(value) {
  */
 function buildArgs({ kind, url, outputDir, settings, ffmpeg, format, archivePath, withoutCookies, extraArgs = [], addonSource = false, batchFile = null, playlistTitle = null }) {
   const cookies = cookieArgs(settings, { withoutCookies, url })
-  const directAudio = !!addonSource && !isYouTube(url) && !isSoundCloud(url)
+  const soundcloud = isSoundCloud(url)
+  const directAudio = (!!addonSource || isMonochrome(url)) && !isYouTube(url) && !soundcloud
   const args = [
-    ...audioArgs({ ...format, directAudio }),
+    ...audioArgs({ ...format, directAudio, soundcloud }),
     ...(directAudio ? [] : ['--embed-thumbnail', '--embed-metadata']),
     // What the video said about itself, before our metadata rewrites, printed
     // just ahead of the path so each file can be matched to its own details.
@@ -127,7 +134,7 @@ function buildArgs({ kind, url, outputDir, settings, ffmpeg, format, archivePath
   // YouTube's stream links need a JavaScript runtime once cookies are given (jsRuntime.js).
   const runtime = isYouTube(url) ? jsRuntime() : { args: [], options: {} }
   args.push(...runtime.args)
-  if (isYouTube(url)) args.push('--convert-thumbnail', 'jpg')
+  if (isYouTube(url) || soundcloud) args.push('--convert-thumbnail', 'jpg')
   if (ffmpeg && (ffmpeg.includes('/') || ffmpeg.includes('\\'))) args.push('--ffmpeg-location', path.dirname(ffmpeg))
   args.push(...extraArgs)
   if (batchFile) {
@@ -140,4 +147,4 @@ function buildArgs({ kind, url, outputDir, settings, ffmpeg, format, archivePath
   return { args, cookies, spawnOptions: runtime.options }
 }
 
-module.exports = { buildArgs, resolveFormat, audioArgs, outputTemplate, isYouTube, isSoundCloud, youtubeMusicPlaylistId, isYouTubeMusicPlaylist, FORMATS, MP3_BITRATES, TITLE_NOISE }
+module.exports = { buildArgs, resolveFormat, audioArgs, outputTemplate, isYouTube, isSoundCloud, isMonochrome, youtubeMusicPlaylistId, isYouTubeMusicPlaylist, FORMATS, MP3_BITRATES, TITLE_NOISE }

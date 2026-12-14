@@ -2,9 +2,15 @@
 
 // Dedicated native Monochrome provider. Protocol based on the Monochrome
 // Tracks API (https://github.com/monochrome-music/monochrome, Apache-2.0).
-// The official instance exposes playable FLAC at /track/{trackId}.
-const BASE = 'https://tracks.monochrome.st'
+// Monochrome migrated from tracks.monochrome.st (HTTP 308) to
+// apiv2.monochrome.st/default and now gates /track/{trackId} behind a
+// Cloudflare Turnstile session on monochrome.st (HTTP 401 SESSION_REQUIRED).
+const BASE = 'https://apiv2.monochrome.st/default'
+const LEGACY_HOST = 'tracks.monochrome.st'
+const API_HOST = 'apiv2.monochrome.st'
 const TRACK_ID = /^\d{15,20}$/
+const SESSION_REQUIRED_MESSAGE =
+  'Monochrome now requires Cloudflare Turnstile verification on monochrome.st and blocks third-party streaming and downloads.'
 
 function trackUrl(id) {
   if (!TRACK_ID.test(String(id))) throw new Error('Invalid Monochrome track ID')
@@ -14,9 +20,16 @@ function trackUrl(id) {
 function idFromUrl(value) {
   try {
     const url = new URL(value)
-    const match = url.pathname.match(/^\/track\/(\d{15,20})\/?$/)
-    return url.protocol === 'https:' && url.hostname === 'tracks.monochrome.st' &&
-      !url.username && !url.password && match ? match[1] : null
+    if (url.protocol !== 'https:' || url.username || url.password) return null
+    if (url.hostname === API_HOST) {
+      const match = url.pathname.match(/^\/default\/track\/(\d{15,20})\/?$/)
+      return match ? match[1] : null
+    }
+    if (url.hostname === LEGACY_HOST) {
+      const match = url.pathname.match(/^\/track\/(\d{15,20})\/?$/)
+      return match ? match[1] : null
+    }
+    return null
   } catch { return null }
 }
 
@@ -62,7 +75,7 @@ async function searchTracks(query, { limit = 20, fetchImpl = fetch, signal } = {
   if (!q) return []
   if (q.length > 200) throw new Error('Search is limited to 200 characters.')
   const count = Math.max(1, Math.min(50, Number.isFinite(limit) ? Math.floor(limit) : 20))
-  const url = new URL('/search/tracks', BASE)
+  const url = new URL(`${BASE}/search/tracks`)
   url.searchParams.set('q', q)
   url.searchParams.set('limit', String(count))
   // Bound a stalled public instance and never send YouTube cookies or add-on
@@ -91,6 +104,7 @@ async function searchTracks(query, { limit = 20, fetchImpl = fetch, signal } = {
       if (controller.signal.aborted) throw new Error('Monochrome search was cancelled')
       await new Promise(resolve => setTimeout(resolve, 350))
     }
+    if (response?.status === 401) throw new Error(SESSION_REQUIRED_MESSAGE)
     if (!response?.ok) throw new Error(`Monochrome search returned HTTP ${response?.status || 503}`)
     const payload = await response.json()
     if (!Array.isArray(payload?.tracks)) throw new Error('Monochrome returned an unsupported catalogue response')
@@ -111,4 +125,15 @@ function resolveStream(id) {
   })
 }
 
-module.exports = { BASE, TRACK_ID, trackUrl, idFromUrl, normalizeTrack, searchTracks, resolveStream }
+module.exports = {
+  BASE,
+  API_HOST,
+  LEGACY_HOST,
+  TRACK_ID,
+  SESSION_REQUIRED_MESSAGE,
+  trackUrl,
+  idFromUrl,
+  normalizeTrack,
+  searchTracks,
+  resolveStream,
+}

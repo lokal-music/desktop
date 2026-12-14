@@ -75,3 +75,45 @@ test('YouTube Music playlist downloads use a batch of direct song URLs and a saf
   assert.equal(youtubeMusicPlaylistId('https://music.youtube.com/playlist?list=RDmix123'), null)
   assert.equal(youtubeMusicPlaylistId('https://youtube.com/playlist?list=PLabc123'), null)
 })
+
+test('SoundCloud downloads avoid preview formats and convert thumbnails to jpg', () => {
+  const { args } = buildArgs({
+    ...base,
+    url: 'https://api.soundcloud.com/tracks/88335161',
+  })
+  assert.equal(args[args.indexOf('-f') + 1], 'bestaudio[format_id!*=preview]/bestaudio/best')
+  assert.deepEqual(args.slice(args.indexOf('--convert-thumbnail'), args.indexOf('--convert-thumbnail') + 2), ['--convert-thumbnail', 'jpg'])
+
+  const m4a = buildArgs({
+    ...base,
+    url: 'https://soundcloud.com/artist/track',
+    format: { format: 'm4a', quality: '320' },
+  }).args
+  assert.equal(m4a[m4a.indexOf('-f') + 1], 'bestaudio[ext=m4a][format_id!*=preview]/bestaudio[format_id!*=preview]/bestaudio/best')
+})
+
+test('Monochrome original downloads skip yt-dlp audio extraction and metadata guessing', () => {
+  const { args } = buildArgs({
+    ...base,
+    url: 'https://apiv2.monochrome.st/default/track/155142501534011392',
+  })
+  assert.equal(args.includes('-x'), false)
+  assert.equal(args.includes('--embed-thumbnail'), false)
+  assert.equal(args.includes('--parse-metadata'), false)
+})
+
+test('friendlyError reports SoundCloud DRM and non-YouTube errors accurately', () => {
+  const { friendlyError } = require('../electron/download/manager.js')
+  assert.match(
+    friendlyError(['ERROR: [soundcloud] 270004842: This video is DRM protected'], 'Failed', 'https://api.soundcloud.com/tracks/270004842'),
+    /DRM-protected/i,
+  )
+  assert.match(
+    friendlyError(['ERROR: [soundcloud] 88335161: Requested format is not available'], 'Failed', 'https://api.soundcloud.com/tracks/88335161'),
+    /SoundCloud refused/i,
+  )
+  assert.doesNotMatch(
+    friendlyError(['ERROR: [soundcloud] 88335161: HTTP Error 429'], 'Failed', 'https://api.soundcloud.com/tracks/88335161'),
+    /YouTube/i,
+  )
+})

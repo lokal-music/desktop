@@ -21,7 +21,8 @@ const { AC4_CODEC_SQL } = require('../quality/editionDuplicates')
 const path = require('path')
 const os = require('os')
 const fs = require('fs-extra')
-const { buildArgs, resolveFormat, isYouTube, youtubeMusicPlaylistId } = require('./args')
+const { buildArgs, resolveFormat, isYouTube, isSoundCloud, isMonochrome, youtubeMusicPlaylistId } = require('./args')
+const { SESSION_REQUIRED_MESSAGE: MONOCHROME_SESSION_REQUIRED_MESSAGE } = require('../online/monochrome')
 const { finishFile } = require('./postprocess')
 const { isCookieError, markUnreadable, COOKIE_FAILURE_MESSAGE } = require('../ipc/ytCookies')
 const { jsRuntimeRefused } = require('../online/jsRuntime')
@@ -41,12 +42,13 @@ const TRANSIENT = /HTTP Error (?:429|5\d\d)|Too Many Requests|timed? ?out|Connec
 // YouTube refusing this yt-dlp (it changes its player every few weeks and
 // yt-dlp follows): a newer yt-dlp, or another player client, usually fixes it.
 const YOUTUBE_BLOCKED = /HTTP Error 403|Requested format is not available|nsig extraction failed|Signature extraction failed|n challenge solving failed|Only images are available/i
+const SOUNDCLOUD_OUTDATED_YTDLP = /HTTP Error (?:401|403)|Requested format is not available|Unable to extract|Unable to download JSON metadata/i
 // Player clients that have been getting through when the default ones are refused.
 const FALLBACK_CLIENTS = ['--extractor-args', 'youtube:player_client=default,visionos,web_embedded,mweb']
 const TOOL_UPDATE_COOLDOWN_MS = 6 * 60 * 60 * 1000
 
 // Retrying won't change anything.
-const PERMANENT = /Video unavailable|Private video|members[- ]only|Sign in to confirm your age|confirm you.re not a bot|copyright|not available in your country|has been removed|account .* terminated|Unsupported URL|is not a valid URL|Requested format is not available|No video formats found|Premieres in|live event will begin/i
+const PERMANENT = /Video unavailable|Private video|members[- ]only|Sign in to confirm your age|confirm you.re not a bot|copyright|not available in your country|has been removed|account .* terminated|Unsupported URL|is not a valid URL|Requested format is not available|No video formats found|Premieres in|live event will begin|DRM protected|SESSION_REQUIRED/i
 
 function mergePackageDownloadTags(meta = {}, existing = {}) {
   const placeholders = new Set(['unknown', 'unknown album', 'untitled', 'untitled album', 'n/a', 'na', 'none', 'null', 'undefined'])
@@ -84,18 +86,34 @@ function mergePackageDownloadTags(meta = {}, existing = {}) {
   }
 }
 
-function friendlyError(lines, fallback) {
+function friendlyError(lines, fallback, url = '') {
   const text = Array.isArray(lines) ? lines.join('\n') : String(lines || '')
   if (isCookieError(text)) return COOKIE_FAILURE_MESSAGE
+  if (url && isMonochrome(url) && /HTTP Error 401|SESSION_REQUIRED/i.test(text)) {
+    return MONOCHROME_SESSION_REQUIRED_MESSAGE
+  }
+  if (/DRM protected/i.test(text)) {
+    return 'This track is DRM-protected by the source and cannot be downloaded.'
+  }
   if (/HTTP Error 403|Requested format is not available|nsig extraction failed|Signature extraction failed|n challenge solving failed/i.test(text)) {
-    return 'YouTube refused the download (it blocks older yt-dlp versions). Update yt-dlp in Settings → External Tools, then retry.'
+    if (!url || isYouTube(url)) {
+      return 'YouTube refused the download (it blocks older yt-dlp versions). Update yt-dlp in Settings → External Tools, then retry.'
+    }
+    if (isSoundCloud(url)) {
+      return 'SoundCloud refused the download or offered no downloadable format. Update yt-dlp in Settings → External Tools, then retry.'
+    }
+    return `${sourceLabel(url)} refused the download. Update yt-dlp in Settings → External Tools, then retry.`
   }
   if (/confirm you.re not a bot/i.test(text)) return 'YouTube asked to confirm you are not a bot. Set your YouTube cookie in Settings → Library → Use YouTube Cookies.'
   if (/Sign in to confirm your age/i.test(text)) return 'This video is age-restricted. Turn on YouTube cookies in Settings → Library to download it.'
   if (/Private video/i.test(text)) return 'This video is private.'
   if (/Video unavailable|has been removed/i.test(text)) return 'This video is unavailable.'
   if (/not available in your country/i.test(text)) return 'This video is not available in your country.'
-  if (/HTTP Error 429|Too Many Requests/i.test(text)) return 'YouTube is rate-limiting downloads. Try again in a while, or turn on YouTube cookies.'
+  if (/HTTP Error 429|Too Many Requests/i.test(text)) {
+    return !url || isYouTube(url)
+      ? 'YouTube is rate-limiting downloads. Try again in a while, or turn on YouTube cookies.'
+      : `${sourceLabel(url)} is rate-limiting downloads. Try again in a while.`
+  }
   const last = (Array.isArray(lines) ? lines : text.split('\n')).filter(l => /ERROR:/.test(l)).pop()
   return last ? last.replace(/^.*?ERROR:\s*/, '').replace(/^\[[^\]]+\]\s*[^:]*:\s*/, '').slice(0, 240) || fallback : fallback
 }
@@ -1954,7 +1972,18 @@ class DownloadManager {
       }
     }
 
-    if (!err && job.attempt < RETRY_DELAYS_MS.length && TRANSIENT.test(text) && !PERMANENT.test(text)) {
+    if (!err && !partial && isSoundCloud(job.url) && !/DRM protected/i.test(text) && SOUNDCLOUD_OUTDATED_YTDLP.test(text)) {
+      if (!job.triedToolUpdate && this.deps.updateTools && Date.now() - (this.toolsUpdatedAt || 0) > TOOL_UPDATE_COOLDOWN_MS) {
+        job.triedToolUpdate = true
+        job.waitingForTools = true
+        this.update(job, { status: 'queued', message: 'SoundCloud refused this yt-dlp. Updating yt-dlp...', speed: null, eta: null }, { persist: true })
+        this.refreshTools()
+        return
+      }
+    }
+
+    const monochromeBlocked = isMonochrome(job.url) && /HTTP Error 401|SESSION_REQUIRED/i.test(text)
+    if (!err && !monochromeBlocked && job.attempt < RETRY_DELAYS_MS.length && TRANSIENT.test(text) && !PERMANENT.test(text)) {
       const delay = RETRY_DELAYS_MS[job.attempt]
       job.attempt++
       job.retryAt = Date.now() + delay
@@ -1963,7 +1992,7 @@ class DownloadManager {
       return
     }
 
-    this.fail(job, err ? err.message : friendlyError(lines, code === null ? 'Download stopped' : `Download failed (exit ${code})`))
+    this.fail(job, err ? err.message : friendlyError(lines, code === null ? 'Download stopped' : `Download failed (exit ${code})`, job.url))
   }
 
   fail(job, message) {

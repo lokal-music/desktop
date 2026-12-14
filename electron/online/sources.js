@@ -147,6 +147,10 @@ async function fetchStream(provider, id, { range, fetchImpl = fetch, signal, ...
     }
   }
   let { stream, res } = await attempt(false)
+  if (provider === 'mono' && res.status === 401) {
+    try { await res.body?.cancel?.() } catch {}
+    throw withStreamErrorStage(new Error(mono.SESSION_REQUIRED_MESSAGE), 'media-fetch')
+  }
   if (res.status === 403 || res.status === 410) {
     try { await res.body?.cancel?.() } catch {}
     ;({ stream, res } = await attempt(true))

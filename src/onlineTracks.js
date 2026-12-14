@@ -38,7 +38,7 @@ export function streamRef(track) {
   if (yt) return { provider: 'yt', id: yt[1] }
   const sc = url.match(/api\.soundcloud\.com\/tracks\/(?:soundcloud(?:%3A|:)tracks(?:%3A|:))?(\d+)/i)
   if (sc) return { provider: 'sc', id: sc[1] }
-  const mono = url.match(/^https:\/\/tracks\.monochrome\.st\/track\/(\d{15,20})\/?(?:[?#].*)?$/)
+  const mono = url.match(/^https:\/\/(?:apiv2\.monochrome\.st\/default|tracks\.monochrome\.st)\/track\/(\d{15,20})\/?(?:[?#].*)?$/)
   return mono ? { provider: 'mono', id: mono[1] } : null
 }
 
@@ -124,14 +124,14 @@ export function audioSrcFor(track) {
 export function downloadUrlFor(track) {
   const ref = streamRef(track)
   if (!ref || isAddonProvider(ref.provider)) return null // addons: resolved when saving
-  if (ref.provider === 'mono') return /^\d{15,20}$/.test(ref.id) ? `https://tracks.monochrome.st/track/${ref.id}` : null
+  if (ref.provider === 'mono') return /^\d{15,20}$/.test(ref.id) ? `https://apiv2.monochrome.st/default/track/${ref.id}` : null
   return ref.provider === 'sc' ? `https://api.soundcloud.com/tracks/${ref.id}` : `https://music.youtube.com/watch?v=${ref.id}`
 }
 
 /** Rebuild a download URL for a local file that was downloaded from a known source. */
 export function missingTrackDownloadUrl(track) {
   const match = String(track?.source_ref || '').match(/^(yt|sc|mono):(.+)$/)
-  if (match?.[1] === 'mono') return /^\d{15,20}$/.test(match[2]) ? `https://tracks.monochrome.st/track/${match[2]}` : null
+  if (match?.[1] === 'mono') return /^\d{15,20}$/.test(match[2]) ? `https://apiv2.monochrome.st/default/track/${match[2]}` : null
   if (match) return match[1] === 'sc'
     ? `https://api.soundcloud.com/tracks/${match[2]}`
     : `https://music.youtube.com/watch?v=${match[2]}`
