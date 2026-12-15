@@ -45,6 +45,7 @@ function AccountCard({ icon: Icon, tint, name, connected, status, info, note, ch
                 <span className="group/info relative inline-flex items-center">
                   <button
                     type="button"
+                    tabIndex={0}
                     aria-label={infoText}
                     title={infoText}
                     className="inline-flex h-4 w-4 items-center justify-center rounded-full text-muted/70 transition-colors hover:text-white focus:outline-none focus-visible:text-white"

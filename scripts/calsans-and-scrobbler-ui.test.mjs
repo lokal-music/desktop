@@ -45,6 +45,10 @@ test('Cal Sans Variable Full font and OFL license are bundled across desktop sur
   assert.match(receiverCss, /CalSansVF\.woff2/)
   assert.match(receiverCss, /'Cal Sans'/)
 
+  const receiverDeploy = read('.github/workflows/cast-receiver.yml')
+  assert.match(receiverDeploy, /receiver\/CalSansVF\.woff2/)
+  assert.match(receiverDeploy, /receiver\/CalSans-OFL\.txt/)
+
   const bannerHtml = read('.github/banner/banner.html')
   assert.match(bannerHtml, /CalSansVF\.woff2/)
   assert.match(bannerHtml, /'Cal Sans'/)

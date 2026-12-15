@@ -35,7 +35,7 @@ jobs:
       - name: Put the receiver together
         run: |
           mkdir -p _site/receiver
-          cp receiver/index.html receiver/receiver.js receiver/receiver.css receiver/icon.png _site/receiver/
+          cp receiver/index.html receiver/receiver.js receiver/receiver.css receiver/icon.png receiver/CalSansVF.woff2 receiver/CalSans-OFL.txt _site/receiver/
           printf '<!doctype html><meta http-equiv="refresh" content="0; url=receiver/">\n' > _site/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

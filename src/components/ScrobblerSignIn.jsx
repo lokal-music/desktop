@@ -114,6 +114,7 @@ export function LastfmSignInModal({ open, onClose, settings = {}, onConnected })
             <span className="group/info relative inline-flex items-center">
               <button
                 type="button"
+                tabIndex={0}
                 aria-label={t('Existing Last.fm API keys continue scrobbling for free. As of Dec 2026, creating new API keys and using Last.fm Discovery or Loved Tracks require Last.fm Pro. For free, keyless scrobbling, Discovery, and Daily/Weekly playlists, use ListenBrainz.')}
                 title={t('Existing Last.fm API keys continue scrobbling for free. As of Dec 2026, creating new API keys and using Last.fm Discovery or Loved Tracks require Last.fm Pro. For free, keyless scrobbling, Discovery, and Daily/Weekly playlists, use ListenBrainz.')}
                 className="inline-flex h-6 w-6 items-center justify-center rounded-full text-muted/75 transition-colors hover:text-white focus:outline-none focus-visible:text-white"
@@ -122,7 +123,7 @@ export function LastfmSignInModal({ open, onClose, settings = {}, onConnected })
               </button>
               <span
                 role="tooltip"
-                className="pointer-events-none invisible absolute bottom-full right-0 z-30 mb-2 w-64 rounded-lg border border-border bg-elevated px-3 py-2 text-[11px] font-normal leading-relaxed text-white/90 opacity-0 shadow-xl transition-opacity duration-150 group-hover/info:visible group-hover/info:opacity-100 group-focus-within/info:visible group-focus-within/info:opacity-100"
+                className="pointer-events-none invisible absolute top-full right-0 z-30 mt-2 w-64 rounded-lg border border-border bg-elevated px-3 py-2 text-[11px] font-normal leading-relaxed text-white/90 opacity-0 shadow-xl transition-opacity duration-150 group-hover/info:visible group-hover/info:opacity-100 group-focus-within/info:visible group-focus-within/info:opacity-100"
               >
                 {t('Existing Last.fm API keys continue scrobbling for free. As of Dec 2026, creating new API keys and using Last.fm Discovery or Loved Tracks require Last.fm Pro. For free, keyless scrobbling, Discovery, and Daily/Weekly playlists, use ListenBrainz.')}
               </span>
