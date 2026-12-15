@@ -1,6 +1,6 @@
 import { useTranslation } from '../i18n'
 import React, { useEffect, useState, useSyncExternalStore } from 'react'
-import { AudioLines, CheckCircle2, Gamepad2, LogIn, Music2, RefreshCw } from 'lucide-react'
+import { AudioLines, CheckCircle2, Gamepad2, Info, LogIn, Music2, RefreshCw } from 'lucide-react'
 import { YoutubeIcon } from './SourceIcon'
 import { api } from '../api'
 import { LastfmSignInModal, ListenBrainzSignInModal } from './ScrobblerSignIn'
@@ -30,15 +30,36 @@ function ActionButton({ children, onClick, disabled = false, muted = false }) {
   )
 }
 
-function AccountCard({ icon: Icon, tint, name, connected, status, note, children }) {
+function AccountCard({ icon: Icon, tint, name, connected, status, info, note, children }) {
   const { t } = useTranslation()
+  const infoText = info ? t(info) : ''
   return (
     <div className="rounded-xl border border-border bg-card/40 p-4 space-y-3">
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <div className={`flex h-8 w-8 items-center justify-center rounded-lg ${tint}`}><Icon size={16} /></div>
           <div>
-            <p className="text-sm font-medium text-white">{name}</p>
+            <div className="flex items-center gap-1.5">
+              <p className="text-sm font-medium text-white">{name}</p>
+              {infoText && (
+                <span className="group/info relative inline-flex items-center">
+                  <button
+                    type="button"
+                    aria-label={infoText}
+                    title={infoText}
+                    className="inline-flex h-4 w-4 items-center justify-center rounded-full text-muted/70 transition-colors hover:text-white focus:outline-none focus-visible:text-white"
+                  >
+                    <Info size={12} />
+                  </button>
+                  <span
+                    role="tooltip"
+                    className="pointer-events-none invisible absolute bottom-full left-1/2 z-30 mb-2 w-60 -translate-x-1/2 rounded-lg border border-border bg-elevated px-3 py-2 text-[11px] font-normal leading-relaxed text-white/90 opacity-0 shadow-xl transition-opacity duration-150 group-hover/info:visible group-hover/info:opacity-100 group-focus-within/info:visible group-focus-within/info:opacity-100"
+                  >
+                    {infoText}
+                  </span>
+                </span>
+              )}
+            </div>
             <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted"><StatusDot connected={connected} />{status}</div>
           </div>
         </div>
@@ -213,7 +234,7 @@ export default function ProviderConnections({ compact = false, settingsOverride 
 
       <div className={compact ? 'space-y-3' : 'grid gap-3 @md:grid-cols-2'}>
         <AccountCard icon={AudioLines} tint="bg-orange-500/10 text-orange-300" name="ListenBrainz" connected={listenbrainzConnected}
-          note={t('Free & open — scrobbling, Discovery, recommendations & Daily/Weekly playlists (no API key needed).')}
+          info="Free & open — scrobbling, Discovery, recommendations & Daily/Weekly playlists (no API key needed)."
           status={listenbrainzConnected ? t('Connected as {username}', { username: listenbrainz.username || t('ListenBrainz user') }) : t('Not connected')}>
           {listenbrainzConnected
             ? <><ActionButton onClick={() => api.openExternal(`https://listenbrainz.org/user/${encodeURIComponent(listenbrainz.username || '')}/`)} muted>{t('Profile')}</ActionButton><ActionButton onClick={disconnectListenBrainz} muted>{t('Disconnect')}</ActionButton></>
@@ -221,7 +242,7 @@ export default function ProviderConnections({ compact = false, settingsOverride 
         </AccountCard>
 
         <AccountCard icon={Music2} tint="bg-red-500/10 text-red-300" name="Last.fm" connected={lastfmConnected}
-          note={t('Existing keys scrobble free; new keys, Discovery & Loved Tracks require Last.fm Pro.')}
+          info="Existing keys scrobble free; new keys, Discovery & Loved Tracks require Last.fm Pro."
           status={lastfmConnected ? t('Connected as {username}', { username: settings.lastfm_username }) : t('Not connected')}>
           <ActionButton onClick={() => setSignIn('lastfm')}><LogIn size={13} />{lastfmConnected ? t('Reconnect') : t('Sign in')}</ActionButton>
           {lastfmConnected && <ActionButton onClick={disconnectLastfm} muted>{t('Disconnect')}</ActionButton>}

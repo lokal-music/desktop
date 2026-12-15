@@ -1,6 +1,23 @@
 @import "tailwindcss";
 @config "../tailwind.config.mjs";
 
+@font-face {
+  font-family: "Cal Sans";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400 700;
+  src: url("./assets/fonts/CalSansVF.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Cal Sans";
+  font-style: italic;
+  font-display: swap;
+  font-weight: 400 700;
+  src: url("./assets/fonts/CalSansVF.woff2") format("woff2");
+  font-variation-settings: "ital" 1;
+}
+
 :root {
   --bg: #0a0a0a;
   --surface: #111111;
@@ -28,7 +45,8 @@ html {
 body {
   background: var(--bg);
   color: var(--text);
-  font-family: 'DM Sans', sans-serif;
+  font-family: 'Cal Sans', system-ui, -apple-system, sans-serif;
+  font-optical-sizing: auto;
   overflow: hidden;
   user-select: none;
   -webkit-app-region: no-drag;

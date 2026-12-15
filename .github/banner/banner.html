@@ -11,12 +11,19 @@
 <meta charset="utf-8">
 <title>Lokal banner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600&display=block" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&display=block" rel="stylesheet">
 <style>
+  @font-face {
+    font-family: "Cal Sans";
+    font-style: normal;
+    font-display: block;
+    font-weight: 400 700;
+    src: url("../../public/fonts/CalSansVF.woff2") format("woff2");
+  }
   :root { --bg: #0a0a0a; --surface: #141414; --border: #2a2a2a; --text: #e8e8e8; --muted: #8a8a8a; --accent: #e8ff57; --purple: #7c6aff; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { background: transparent; }
-  body { width: 1200px; height: 300px; font-family: 'DM Sans', system-ui, sans-serif; }
+  body { width: 1200px; height: 300px; font-family: 'Cal Sans', system-ui, sans-serif; font-optical-sizing: auto; }
 
   .title-card {
     position: relative; width: 1200px; height: 300px; overflow: hidden;

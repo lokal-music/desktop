@@ -145,11 +145,11 @@ function themeColor(name, fallback) {
 
 /** The card for `spec`, as a canvas. */
 export async function renderShareCard(spec) {
-  const fonts = ['600 64px "DM Sans"', '400 30px "DM Sans"', '500 30px "DM Mono"']
+  const fonts = ['600 64px "Cal Sans"', '400 30px "Cal Sans"', '500 30px "DM Mono"']
   await Promise.all(fonts.map(font => document.fonts?.load(font).catch(() => null)))
   const images = (await Promise.all((spec.art || []).slice(0, 4).map(loadImage))).filter(Boolean)
   const accent = themeColor('--accent', '#e8ff57')
-  const sans = '"DM Sans", system-ui, sans-serif'
+  const sans = '"Cal Sans", system-ui, sans-serif'
   const mono = '"DM Mono", ui-monospace, monospace'
 
   const canvas = document.createElement('canvas')

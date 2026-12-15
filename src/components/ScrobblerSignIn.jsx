@@ -5,7 +5,7 @@
 
 import { useTranslation } from '../i18n'
 import React, { useEffect, useRef, useState } from 'react'
-import { ExternalLink, Loader2 } from 'lucide-react'
+import { ExternalLink, Info, Loader2 } from 'lucide-react'
 import Modal from './Modal'
 import { api } from '../api'
 
@@ -108,10 +108,27 @@ export function LastfmSignInModal({ open, onClose, settings = {}, onConnected })
   return (
     <Modal open={open} onClose={close} title={t("Sign in to Last.fm")} width="max-w-sm">
       <div className="space-y-4">
-        <div className="rounded-lg border border-amber-400/25 bg-amber-400/10 px-3 py-2.5 text-xs leading-relaxed text-amber-100/90">
-          {t('Existing Last.fm API keys continue scrobbling for free. As of Dec 2026, creating new API keys and using Last.fm Discovery or Loved Tracks require Last.fm Pro. For free, keyless scrobbling, Discovery, and Daily/Weekly playlists, use ListenBrainz.')}
-        </div>
-        <Step n={1}><LinkButton href="https://www.last.fm/api/account/create">{t('Create an API account')}</LinkButton></Step>
+        <Step n={1}>
+          <div className="flex items-center gap-2">
+            <LinkButton href="https://www.last.fm/api/account/create">{t('Create an API account')}</LinkButton>
+            <span className="group/info relative inline-flex items-center">
+              <button
+                type="button"
+                aria-label={t('Existing Last.fm API keys continue scrobbling for free. As of Dec 2026, creating new API keys and using Last.fm Discovery or Loved Tracks require Last.fm Pro. For free, keyless scrobbling, Discovery, and Daily/Weekly playlists, use ListenBrainz.')}
+                title={t('Existing Last.fm API keys continue scrobbling for free. As of Dec 2026, creating new API keys and using Last.fm Discovery or Loved Tracks require Last.fm Pro. For free, keyless scrobbling, Discovery, and Daily/Weekly playlists, use ListenBrainz.')}
+                className="inline-flex h-6 w-6 items-center justify-center rounded-full text-muted/75 transition-colors hover:text-white focus:outline-none focus-visible:text-white"
+              >
+                <Info size={14} />
+              </button>
+              <span
+                role="tooltip"
+                className="pointer-events-none invisible absolute bottom-full right-0 z-30 mb-2 w-64 rounded-lg border border-border bg-elevated px-3 py-2 text-[11px] font-normal leading-relaxed text-white/90 opacity-0 shadow-xl transition-opacity duration-150 group-hover/info:visible group-hover/info:opacity-100 group-focus-within/info:visible group-focus-within/info:opacity-100"
+              >
+                {t('Existing Last.fm API keys continue scrobbling for free. As of Dec 2026, creating new API keys and using Last.fm Discovery or Loved Tracks require Last.fm Pro. For free, keyless scrobbling, Discovery, and Daily/Weekly playlists, use ListenBrainz.')}
+              </span>
+            </span>
+          </div>
+        </Step>
         <Step n={2}><input aria-label={t("API key")} value={form.key} onChange={field('key')} placeholder={t("API key")} spellCheck={false} autoComplete="off" className={input} /></Step>
         <Step n={3}><input aria-label={t("Shared secret")} type="password" value={form.secret} onChange={field('secret')} placeholder={t("Shared secret")} spellCheck={false} autoComplete="off" className={input} /></Step>
         <Step n={4}><input aria-label={t("Username")} value={form.username} onChange={field('username')} placeholder={t("Username")} spellCheck={false} autoComplete="off" className={input} /></Step>
