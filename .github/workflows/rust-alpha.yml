@@ -248,6 +248,17 @@ jobs:
           git tag -f rust "$GITHUB_SHA"
           git push -f origin refs/tags/rust
 
+      - name: Remove superseded assets from rolling 'rust' release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view rust --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            for asset in $(gh release view rust --repo "${{ github.repository }}" --json assets --jq '.assets[].name'); do
+              gh release delete-asset rust "$asset" --repo "${{ github.repository }}" --yes || true
+            done
+          fi
+
       - name: Create or update side-by-side Lokal Rust release
         uses: softprops/action-gh-release@v3
         with:

@@ -2962,7 +2962,7 @@ dependencies = [
 
 [[package]]
 name = "lokal-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2991,7 +2991,7 @@ dependencies = [
 
 [[package]]
 name = "lokal-ui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "chrono",

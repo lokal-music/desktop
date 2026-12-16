@@ -1,4 +1,4 @@
-# Lokal Rust 1.0.0 — Native Rust + GPUI Desktop
+# Lokal Rust 1.0.1 — Native Rust + GPUI Desktop
 
 Native Rust rewrite of Lokal Desktop built on a **zero-UI shared audio & library core (`lokal-core`)** and a **GPU-accelerated GPUI 0.3 interface (`lokal-ui`)** — zero Electron, zero Chromium, zero Node.js runtime overhead.
 
