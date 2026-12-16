@@ -184,9 +184,20 @@ jobs:
           $nsisPath = Join-Path ${env:ProgramFiles(x86)} "NSIS\makensis.exe"
           $workspace = $env:GITHUB_WORKSPACE
           $output = Join-Path $workspace "dist-out\Lokal-Rust-$env:VER-windows-x64-setup.exe"
+          $numericVersion = $env:VER -replace '[-+].*$', ''
+          $versionParts = @($numericVersion.Split('.'))
+          if ($versionParts.Count -lt 3 -or $versionParts.Count -gt 4 -or ($versionParts | Where-Object { $_ -notmatch '^\d+$' })) {
+            throw "Release version '$env:VER' cannot be represented as Windows file version metadata"
+          }
+          while ($versionParts.Count -lt 4) { $versionParts += '0' }
+          if ($versionParts | Where-Object { [int]$_ -gt 65535 }) {
+            throw "Release version '$env:VER' contains a component larger than Windows file version metadata supports"
+          }
+          $viProductVersion = $versionParts -join '.'
           & $nsisPath `
             "/DVERSION=$env:VER" `
             "/DOUTPUT=$output" `
+            "/DVI_PRODUCT_VERSION=$viProductVersion" `
             "/DAPP_ICON=$workspace\public\lokal-icon.ico" `
             "/DAPP_BINARY=$workspace\native\target\release\lokal.exe" `
             "/DAPP_README=$workspace\native\README.md" `

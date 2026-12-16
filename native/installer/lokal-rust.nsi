@@ -21,6 +21,10 @@ Unicode true
 !define APP_README "native\README.md"
 !endif
 
+!ifndef VI_PRODUCT_VERSION
+!define VI_PRODUCT_VERSION "1.1.0.0"
+!endif
+
 !define APP_NAME "Lokal Rust"
 !define APP_EXECUTABLE "Lokal-Rust.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Lokal Rust"
@@ -44,6 +48,7 @@ ShowUninstDetails show
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+VIProductVersion "${VI_PRODUCT_VERSION}"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileDescription" "${APP_NAME} Setup"
