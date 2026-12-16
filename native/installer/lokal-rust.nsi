@@ -9,6 +9,18 @@ Unicode true
 !define OUTPUT "dist-out/Lokal-Rust-${VERSION}-windows-x64-setup.exe"
 !endif
 
+!ifndef APP_ICON
+!define APP_ICON "public\lokal-icon.ico"
+!endif
+
+!ifndef APP_BINARY
+!define APP_BINARY "native\target\release\lokal.exe"
+!endif
+
+!ifndef APP_README
+!define APP_README "native\README.md"
+!endif
+
 !define APP_NAME "Lokal Rust"
 !define APP_EXECUTABLE "Lokal-Rust.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Lokal Rust"
@@ -22,8 +34,8 @@ ShowInstDetails show
 ShowUninstDetails show
 
 !define MUI_ABORTWARNING
-!define MUI_ICON "public/lokal-icon.ico"
-!define MUI_UNICON "public/lokal-icon.ico"
+!define MUI_ICON "${APP_ICON}"
+!define MUI_UNICON "${APP_ICON}"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -47,8 +59,8 @@ FunctionEnd
 
 Section "${APP_NAME}" InstallSection
   SetOutPath "$INSTDIR"
-  File /oname=${APP_EXECUTABLE} "native/target/release/lokal.exe"
-  File "native/README.md"
+  File /oname=${APP_EXECUTABLE} "${APP_BINARY}"
+  File "${APP_README}"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\Lokal Rust"

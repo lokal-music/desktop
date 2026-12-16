@@ -182,8 +182,15 @@ jobs:
           VER: ${{ needs.meta.outputs.version }}
         run: |
           $nsisPath = Join-Path ${env:ProgramFiles(x86)} "NSIS\makensis.exe"
-          $output = "dist-out/Lokal-Rust-$env:VER-windows-x64-setup.exe"
-          & $nsisPath "/DVERSION=$env:VER" "/DOUTPUT=$output" "native/installer/lokal-rust.nsi"
+          $workspace = $env:GITHUB_WORKSPACE
+          $output = Join-Path $workspace "dist-out\Lokal-Rust-$env:VER-windows-x64-setup.exe"
+          & $nsisPath `
+            "/DVERSION=$env:VER" `
+            "/DOUTPUT=$output" `
+            "/DAPP_ICON=$workspace\public\lokal-icon.ico" `
+            "/DAPP_BINARY=$workspace\native\target\release\lokal.exe" `
+            "/DAPP_README=$workspace\native\README.md" `
+            "native/installer/lokal-rust.nsi"
           if ($LASTEXITCODE -ne 0) {
             throw "NSIS failed to build the Lokal Rust installer (exit code $LASTEXITCODE)"
           }
