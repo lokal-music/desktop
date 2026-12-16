@@ -2380,10 +2380,7 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
                                 .text_color(if app.queue.shuffle { p.accent } else { p.muted })
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.queue.toggle_shuffle();
-                                    this.save_settings();
-                                    this.sync_remote_queue_and_lyrics();
-                                    cx.notify();
+                                    this.toggle_shuffle(cx);
                                 }))
                                 .child("⇄"),
                         )

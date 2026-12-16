@@ -584,6 +584,29 @@ impl LokalDb {
         Ok(rows)
     }
 
+    /// Return up to `limit` distinct most recently played track IDs (newest first) for Smart Shuffle.
+    pub fn recent_played_track_ids(&self, limit: usize) -> Vec<String> {
+        let fetch_limit = (limit.saturating_mul(4)).max(limit).min(2000) as i64;
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT track_id FROM play_history ORDER BY played_at DESC LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        let mut seen = std::collections::HashSet::with_capacity(limit);
+        let mut out = Vec::with_capacity(limit);
+        if let Ok(iter) = stmt.query_map(params![fetch_limit], |row| row.get::<_, String>(0)) {
+            for id in iter.flatten() {
+                if seen.insert(id.clone()) {
+                    out.push(id);
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn save_spectral_result(
         &self,
         track_id: &str,

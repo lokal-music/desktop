@@ -2492,9 +2492,11 @@ export default function App() {
     if (trackId) lastFlushedTrackIdRef.current = trackId
     tryScrobbleLastfmTrack(flushedTrack, secs)
     trySubmitListenBrainz(flushedTrack, secs)
-    if (secs >= 3 && trackId && !isStationTrack(flushedTrack)) {
+    if (trackId && !isStationTrack(flushedTrack)) {
       shuffleHistory.remember(trackId)
-      api.incrementPlayTime(trackId, userRef.current?.id, secs)
+      if (secs >= 3) {
+        api.incrementPlayTime(trackId, userRef.current?.id, secs)
+      }
     }
   }, [tryScrobbleLastfmTrack, trySubmitListenBrainz])
 

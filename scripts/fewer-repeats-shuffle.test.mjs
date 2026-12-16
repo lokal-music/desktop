@@ -53,3 +53,34 @@ test('a playing song is deferred even before its history write', () => {
   assert.deepEqual(ids(fewerRepeatsShuffle(tracks('playing', 'fresh'), h.recentIds)), ['fresh', 'playing'])
   assert.deepEqual(h.ids, [], 'does not turn a selection into a persisted play')
 })
+test('180-song library does not get stuck cycling a narrow subset and avoids back-to-back artists', () => {
+  const lib = Array.from({ length: 180 }, (_, i) => ({
+    id: `t-${i}`,
+    artist: `Artist ${i % 18}`,
+  }))
+  const h = new ShuffleHistory()
+  // Seed all 180 songs into history (the exact worst case for old fixed 100/20 buckets)
+  for (let i = 0; i < 180; i++) h.remember(`t-${i}`)
+  const seen = new Set()
+  let sameArtistAdjacent = 0
+  let totalPairs = 0
+  let seed = 0x12345678
+  const prng = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed / 0x100000000
+  }
+  for (let session = 0; session < 30; session++) {
+    const order = fewerRepeatsShuffle(lib, h.recentIds, prng)
+    for (let i = 0; i < 12; i++) {
+      seen.add(order[i].id)
+      h.remember(order[i].id)
+      if (i > 0) {
+        totalPairs++
+        if (order[i].artist === order[i - 1].artist) sameArtistAdjacent++
+      }
+    }
+  }
+  assert.ok(seen.size >= 150, `Expected broad coverage across 180 songs, got ${seen.size}`)
+  assert.ok(sameArtistAdjacent / totalPairs < 0.05, `Too many adjacent same-artist pairs: ${sameArtistAdjacent}/${totalPairs}`)
+})
+

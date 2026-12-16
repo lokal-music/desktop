@@ -567,4 +567,75 @@ mod tests {
         assert!(q.remove_at(2)); // removes 20
         assert_eq!(q.upcoming(), vec![40, 30]);
     }
+
+    #[test]
+    fn smart_shuffle_180_track_uniformity_and_repeat_reshuffle() {
+        let tracks: Vec<Track> = (0..180)
+            .map(|i| {
+                sample_track(
+                    &format!("trk-{i}"),
+                    &format!("Track {i}"),
+                    &format!("Artist {}", i % 18),
+                    &format!("Album {}", i % 30),
+                    44100,
+                    16,
+                )
+            })
+            .collect();
+        let all_indices: Vec<usize> = (0..tracks.len()).collect();
+        // Simulate a user who has heard all 180 tracks (exact worst-case for fixed 100/20 buckets)
+        let mut persisted_recent: Vec<String> = (0..180).map(|i| format!("trk-{i}")).collect();
+        let mut q = PlayQueue::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut first_tracks = std::collections::HashSet::new();
+        let mut same_artist_adjacent = 0usize;
+        let mut total_pairs = 0usize;
+
+        for _session in 0..35 {
+            let ctx = queue::ShuffleContext {
+                tracks: &tracks,
+                persisted_recent_ids: &persisted_recent,
+            };
+            let first = q.set_queue_shuffled(all_indices.clone(), Some(&ctx)).unwrap();
+            first_tracks.insert(first);
+            let active = q.active_items().to_vec();
+            assert_eq!(active.len(), 180);
+            for step in 0..12 {
+                let ti = active[step];
+                seen.insert(ti);
+                q.record_visit(ti);
+                let tid = tracks[ti].id.clone();
+                persisted_recent.retain(|x| x != &tid);
+                persisted_recent.insert(0, tid);
+                if step > 0 {
+                    total_pairs += 1;
+                    if tracks[active[step]].artist == tracks[active[step - 1]].artist {
+                        same_artist_adjacent += 1;
+                    }
+                }
+            }
+        }
+
+        // Unpinned Shuffle All must NOT pin track 0 every time
+        assert!(first_tracks.len() >= 15, "Shuffle All first track lacked diversity: {}", first_tracks.len());
+        // Must cover broad range of the 180-song library instead of cycling a stuck subset
+        assert!(seen.len() >= 145, "Expected >=145/180 unique tracks across 35 sessions, got {}", seen.len());
+        // Artist de-clumping keeps adjacent same-artist rate very low
+        assert!((same_artist_adjacent as f64) / (total_pairs as f64) < 0.05);
+
+        // Repeat All automatically reshuffles at the end of a cycle and avoids immediate repeat
+        q.repeat = RepeatMode::All;
+        let ctx = queue::ShuffleContext {
+            tracks: &tracks,
+            persisted_recent_ids: &persisted_recent,
+        };
+        q.set_queue_shuffled(all_indices.clone(), Some(&ctx));
+        let first_pass = q.active_items().to_vec();
+        let last_track = *first_pass.last().unwrap();
+        q.jump_to_index(first_pass.len() - 1);
+        let wrapped = q.next_with_context(false, Some(&ctx)).unwrap();
+        assert_ne!(wrapped, last_track, "Repeat All must not immediately repeat the last track");
+        assert_ne!(q.active_items(), first_pass.as_slice(), "Repeat All must reshuffle on cycle wrap");
+    }
 }
+

@@ -21,7 +21,7 @@ use lokal_core::online::{
     download_url_ytdlp, fetch_addon_manifest, resolve_stream_url, search_online, ytdlp_available,
 };
 use lokal_core::playlists::{SmartPlaylistKind, export_m3u8, import_m3u_matching};
-use lokal_core::queue::PlayQueue;
+use lokal_core::queue::{PlayQueue, ShuffleContext};
 use lokal_core::radio::{RADIO_GENRES, fetch_stations};
 use lokal_core::recap::{PlayHistoryRow, RecapPeriod, RecapReport, build_recap};
 use lokal_core::remote_server::{
@@ -1084,9 +1084,8 @@ impl LokalApp {
                 return;
             }
             RemoteCommand::ToggleShuffle => {
-                self.queue.toggle_shuffle();
-                self.save_settings();
-                self.sync_remote_queue_and_lyrics();
+                self.toggle_shuffle(cx);
+                return;
             }
             RemoteCommand::CycleRepeat => {
                 self.queue.cycle_repeat();
@@ -1958,9 +1957,26 @@ impl LokalApp {
     }
 
     pub fn play_list(&mut self, indices: Vec<usize>, start_pos: usize, cx: &mut Context<Self>) {
-        if let Some(track_idx) = self.queue.set_queue(indices, start_pos) {
+        let recent = self.db.recent_played_track_ids(200);
+        let ctx = ShuffleContext {
+            tracks: &self.library.tracks,
+            persisted_recent_ids: &recent,
+        };
+        if let Some(track_idx) = self.queue.set_queue_with_context(indices, Some(start_pos), Some(&ctx)) {
             self.start_track_index(track_idx, cx);
         }
+    }
+
+    pub fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
+        let recent = self.db.recent_played_track_ids(200);
+        let ctx = ShuffleContext {
+            tracks: &self.library.tracks,
+            persisted_recent_ids: &recent,
+        };
+        self.queue.toggle_shuffle_with_context(Some(&ctx));
+        self.save_settings();
+        self.sync_remote_queue_and_lyrics();
+        cx.notify();
     }
 
     pub fn queue_play_next(&mut self, track_idx: usize, cx: &mut Context<Self>) {
@@ -2083,9 +2099,14 @@ impl LokalApp {
             return;
         }
         let indices: Vec<usize> = (0..self.library.tracks.len()).collect();
-        self.queue.shuffle = true;
+        let recent = self.db.recent_played_track_ids(200);
+        let ctx = ShuffleContext {
+            tracks: &self.library.tracks,
+            persisted_recent_ids: &recent,
+        };
+        let first = self.queue.set_queue_shuffled(indices, Some(&ctx));
         self.save_settings();
-        if let Some(track_idx) = self.queue.set_queue(indices, 0) {
+        if let Some(track_idx) = first {
             self.start_track_index(track_idx, cx);
         }
     }
@@ -2243,7 +2264,12 @@ impl LokalApp {
     }
 
     pub fn play_next(&mut self, manual: bool, cx: &mut Context<Self>) {
-        if let Some(next_idx) = self.queue.next(manual) {
+        let recent = self.db.recent_played_track_ids(200);
+        let ctx = ShuffleContext {
+            tracks: &self.library.tracks,
+            persisted_recent_ids: &recent,
+        };
+        if let Some(next_idx) = self.queue.next_with_context(manual, Some(&ctx)) {
             self.start_track_index(next_idx, cx);
             return;
         }
@@ -3278,10 +3304,7 @@ impl LokalApp {
                 cx.notify();
             }
             "s" => {
-                self.queue.toggle_shuffle();
-                self.save_settings();
-                self.sync_remote_queue_and_lyrics();
-                cx.notify();
+                self.toggle_shuffle(cx);
             }
             "r" => {
                 self.queue.cycle_repeat();

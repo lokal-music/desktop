@@ -103,7 +103,7 @@ jobs:
             bin: lokal.exe
             package_kind: win-zip
           - label: macOS arm64
-            os: macos-latest
+            os: macos-15
             platform_id: macos-arm64
             bin: lokal
             package_kind: mac-app-zip
@@ -279,9 +279,11 @@ jobs:
             - **Future transition:** Once community testing and feature parity are signed off, a future Electron release update will seamlessly migrate existing installs to the native Rust engine.
 
             ### Highlights
-            - **Zero Chromium / Zero Electron** — native GPU-accelerated GPUI renderer, cold boot in ~10 ms, ~25 MiB idle RAM.
-            - **Native Rust Audio Engine** — Symphonia + CPAL + lock-free ring buffer, 10-band biquad EQ, 32-band Hann FFT spectrum, playback speed, crossfade, ReplayGain, and honest bit-perfect / DSP path reporting.
-            - **Full Local + Optional Online Suite** — instant 50k+ track search, Smart Playlists & M3U8 export, pure-Rust Spectral Audit (fake-FLAC detector), inline Tag Editor, multi-provider synced lyrics (BetterLyrics TTML / LyricsPlus / LRCLIB), Internet Radio, Listening Recap, Online Addons + `yt-dlp` downloader, opt-in Phone Remote PWA, UPnP/DLNA casting, opt-in Discord RPC, and 4-mode GPU visualizers.
+            - **Zero Chromium / Zero Electron** — native GPU-accelerated GPUI renderer, ~10–13 MB portable packages, cold boot in ~10 ms, ~25 MiB idle RAM.
+            - **Morneye-Style Lokal Link v2 Multi-Device Remote & Seamless Handoff** — UDP LAN discovery (`:47832`), real-time SSE push (`:47831`), optional 6-digit Pairing PIN, completely reworked glassmorphic Mobile Remote PWA with 60 fps scrubber, synced lyrics, queue management, and 1-tap seamless playback handoff with **Lokal Native Mobile**.
+            - **Rebuilt Smart Shuffle (180-Song Repeat Fix)** — Efraimidis-Spirakis continuous weighted sampling with adaptive recency cooldown, artist de-clumping, unpinned Shuffle All, early-skip cooldown, and automatic Repeat-All reshuffling.
+            - **7-Tab Settings Parity & UX Overhaul** — live cross-category Settings search, 10 built-in themes + 8 accent overrides, ReplayGain, 150% soft-limited Volume Booster, Sleep Timer, drag-to-scrub sliders, right-click track context menus, auto-scrolling synced lyrics with timing offset, and concurrent `yt-dlp` downloads.
+            - **Native Rust Audio Engine** — Symphonia + CPAL + lock-free ring buffer, 10-band biquad EQ, 32-band Hann FFT spectrum, pure-Rust Spectral Audit (fake-FLAC detector), inline Tag Editor, Internet Radio, Listening Recap, UPnP/DLNA casting, opt-in Discord RPC / ListenBrainz, and 4-mode GPU visualizers.
 
             ### First-Launch Notes
             - **Windows:** Extract `Lokal-Rust-${{ env.VER }}-windows-x64.zip` and run `Lokal-Rust.exe`.
