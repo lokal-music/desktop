@@ -6,13 +6,16 @@ use crate::widgets::{
 };
 use chrono::Timelike;
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgba, uniform_list,
+    Animation, AnimationExt, AnyElement, Context, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    rgba, uniform_list,
 };
 use lokal_core::dsp::{EQ_LABELS, EqPreset};
 use lokal_core::library::QualityFilter;
-use lokal_core::model::{PlaybackStatus, QualityTier, format_duration};
+use lokal_core::model::{MixCard, PlaybackStatus, QualityTier, format_duration};
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<LokalApp>) -> AnyElement {
     let p = app.palette();
@@ -207,7 +210,26 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
             }
         }
         content = content.child(hist_col);
-        return content.into_any_element();
+        return home_tab_transition(content.into_any_element(), HomeTab::History);
+    }
+
+    if app.home_tab == HomeTab::Mixes {
+        let mixes = if app.library.mixes.is_empty() {
+            div()
+                .p(px(24.0))
+                .rounded(px(14.0))
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.border)
+                .text_size(px(13.0))
+                .text_color(p.muted)
+                .child("Your mixes will appear here when your library has enough listening history.")
+                .into_any_element()
+        } else {
+            render_mix_cards(app, p, cx)
+        };
+        content = content.child(mixes);
+        return home_tab_transition(content.into_any_element(), HomeTab::Mixes);
     }
 
     // Quick KPI Metrics Strip
@@ -246,37 +268,47 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
     // Empty library onboarding card
     if app.library.tracks.is_empty() {
         content = content.child(render_empty_onboarding(app, p, cx));
-        return content.into_any_element();
+        return home_tab_transition(content.into_any_element(), HomeTab::Overview);
     }
 
-    // YOUR MIXES section (faithful to home.webp!)
-    if !app.library.mixes.is_empty() {
-        let mut mixes_row = div().flex().flex_row().flex_wrap().gap(px(16.0));
-        for (idx, mix) in app.library.mixes.iter().enumerate() {
-            let indices = mix.track_indices.clone();
-            let title = mix.title.clone();
-            let subtitle = mix.subtitle.clone();
-            let artworks = mix.collage_artworks.clone();
-            let accent = mix.accent_rgb;
-
-            mixes_row = mixes_row.child(
+    let picks = made_for_you_picks(&app.library.mixes, app.library.tracks.len());
+    if !picks.is_empty() {
+        let queue: Vec<usize> = picks.iter().map(|(track_index, _)| *track_index).collect();
+        let mut picks_row = div()
+            .id("home-made-for-you-carousel")
+            .flex()
+            .flex_row()
+            .gap(px(14.0))
+            .overflow_x_scroll();
+        for (position, (track_index, mix_title)) in picks.iter().enumerate() {
+            let Some(track) = app.library.tracks.get(*track_index) else {
+                continue;
+            };
+            let title = track.title.clone();
+            let artist = track.artist.clone();
+            let art = track.artwork_path.clone();
+            let tint = accent_color_for_index(*track_index);
+            let queue = queue.clone();
+            let mix_title = mix_title.clone();
+            picks_row = picks_row.child(
                 div()
-                    .id(("mix-card", idx))
-                    .w(px(232.0))
-                    .p(px(12.0))
-                    .rounded(px(16.0))
+                    .id(("home-pick", position))
+                    .w(px(212.0))
+                    .flex_shrink_0()
+                    .p(px(10.0))
+                    .rounded(px(14.0))
                     .bg(p.surface)
                     .border_1()
                     .border_color(p.border)
                     .cursor_pointer()
                     .hover(move |s| s.bg(p.surface2).border_color(p.border2))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.play_list(indices.clone(), 0, cx);
+                        this.play_list(queue.clone(), position, cx);
                     }))
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
-                    .child(mix_collage(&artworks, 206.0, accent, p))
+                    .gap(px(8.0))
+                    .child(artwork_box(art.as_deref(), 190.0, 10.0, tint, p))
                     .child(
                         div()
                             .flex()
@@ -284,7 +316,7 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(14.0))
+                                    .text_size(px(13.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.text)
                                     .truncate()
@@ -295,7 +327,14 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
                                     .text_size(px(11.5))
                                     .text_color(p.muted)
                                     .truncate()
-                                    .child(subtitle),
+                                    .child(artist),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(p.accent)
+                                    .truncate()
+                                    .child(mix_title),
                             ),
                     ),
             );
@@ -306,14 +345,19 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
-                .child(section_label("YOUR MIXES", p))
-                .child(mixes_row),
+                .child(section_label("MADE FOR YOU", p))
+                .child(picks_row),
         );
     }
 
     // ALBUMS SHELF
     if !app.library.albums.is_empty() {
-        let mut albums_row = div().flex().flex_row().flex_wrap().gap(px(14.0));
+        let mut albums_row = div()
+            .id("home-albums-carousel")
+            .flex()
+            .flex_row()
+            .gap(px(14.0))
+            .overflow_x_scroll();
         for (alb_idx, alb) in app.library.albums.iter().take(10).enumerate() {
             let name = alb.name.clone();
             let artist = alb.artist.clone();
@@ -378,12 +422,196 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
-                .child(section_label("RECENT ALBUMS", p))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(section_label("YOUR ALBUMS", p))
+                        .child(
+                            div()
+                                .id("home-view-all-albums")
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.accent)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.navigate(NavPage::Albums, cx);
+                                }))
+                                .child("VIEW ALL →"),
+                        ),
+                )
                 .child(albums_row),
         );
     }
 
-    content.into_any_element()
+    home_tab_transition(content.into_any_element(), HomeTab::Overview)
+}
+
+fn render_mix_cards(
+    app: &LokalApp,
+    p: ThemePalette,
+    cx: &mut Context<LokalApp>,
+) -> AnyElement {
+    let mut mixes_row = div().flex().flex_row().flex_wrap().gap(px(16.0));
+    for (idx, mix) in app.library.mixes.iter().enumerate() {
+        let indices = mix.track_indices.clone();
+        let title = mix.title.clone();
+        let subtitle = mix.subtitle.clone();
+        let artworks = mix.collage_artworks.clone();
+        let accent = mix.accent_rgb;
+
+        mixes_row = mixes_row.child(
+            div()
+                .id(("mix-card", idx))
+                .w(px(232.0))
+                .p(px(12.0))
+                .rounded(px(16.0))
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.border)
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.surface2).border_color(p.border2))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.play_list(indices.clone(), 0, cx);
+                }))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(mix_collage(&artworks, 206.0, accent, p))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text)
+                                .truncate()
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(p.muted)
+                                .truncate()
+                                .child(subtitle),
+                        ),
+                ),
+        );
+    }
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(section_label("YOUR MIXES", p))
+        .child(mixes_row)
+        .into_any_element()
+}
+
+fn made_for_you_picks(mixes: &[MixCard], track_count: usize) -> Vec<(usize, String)> {
+    let mut seen = HashSet::new();
+    let mut picks = Vec::new();
+
+    for mix in mixes.iter().take(6) {
+        let mut selected = 0;
+        for &track_index in &mix.track_indices {
+            if track_index >= track_count || !seen.insert(track_index) {
+                continue;
+            }
+            picks.push((track_index, mix.title.clone()));
+            selected += 1;
+            if selected == 4 {
+                break;
+            }
+        }
+    }
+
+    picks
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+    use lokal_core::model::RgbColor;
+
+    fn mix(id: &str, title: &str, track_indices: Vec<usize>) -> MixCard {
+        MixCard {
+            id: id.into(),
+            title: title.into(),
+            subtitle: String::new(),
+            track_indices,
+            collage_artworks: Vec::new(),
+            accent_rgb: RgbColor {
+                r: 232,
+                g: 255,
+                b: 87,
+            },
+        }
+    }
+
+    #[test]
+    fn made_for_you_picks_skip_missing_and_duplicate_tracks_and_limit_each_mix() {
+        let mixes = vec![
+            mix("one", "First", vec![0, 1, 99, 2, 3, 4]),
+            mix("two", "Second", vec![2, 3, 4, 5, 6, 7]),
+        ];
+
+        assert_eq!(
+            made_for_you_picks(&mixes, 8),
+            vec![
+                (0, "First".into()),
+                (1, "First".into()),
+                (2, "First".into()),
+                (3, "First".into()),
+                (4, "Second".into()),
+                (5, "Second".into()),
+                (6, "Second".into()),
+                (7, "Second".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn made_for_you_picks_use_only_the_first_six_mixes() {
+        let mixes = (0..7)
+            .map(|index| {
+                let start = index * 4;
+                mix(
+                    &format!("mix-{index}"),
+                    &format!("Mix {index}"),
+                    (start..start + 4).collect(),
+                )
+            })
+            .collect::<Vec<_>>();
+
+        let picks = made_for_you_picks(&mixes, 28);
+        assert_eq!(picks.len(), 24);
+        assert!(picks.iter().all(|(_, title)| title != "Mix 6"));
+    }
+}
+
+fn home_tab_transition(content: AnyElement, tab: HomeTab) -> AnyElement {
+    let tab_id = match tab {
+        HomeTab::Overview => "home-tab-content-local",
+        HomeTab::Mixes => "home-tab-content-mixes",
+        HomeTab::History => "home-tab-content-history",
+    };
+    div()
+        .id(tab_id)
+        .flex_1()
+        .min_h_0()
+        .child(content)
+        .with_animation(
+            "home-tab-transition",
+            Animation::new(Duration::from_millis(180)).with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+            |element, progress| element.opacity(progress),
+        )
+        .into_any_element()
 }
 
 pub struct TrackListHero {

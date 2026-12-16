@@ -378,6 +378,30 @@ pub struct LokalApp {
     last_mem_refresh: Instant,
 }
 
+fn add_music_folder_once(music_folders: &mut Vec<PathBuf>, folder: PathBuf) -> bool {
+    if music_folders.contains(&folder) {
+        return false;
+    }
+
+    music_folders.push(folder);
+    true
+}
+
+#[cfg(test)]
+mod file_picker_tests {
+    use super::*;
+
+    #[test]
+    fn selected_music_folder_is_added_once() {
+        let folder = PathBuf::from("music");
+        let mut folders = Vec::new();
+
+        assert!(add_music_folder_once(&mut folders, folder.clone()));
+        assert!(!add_music_folder_once(&mut folders, folder.clone()));
+        assert_eq!(folders, vec![folder]);
+    }
+}
+
 impl LokalApp {
     pub fn new(mut payload: StartupPayload, window: &mut Window, cx: &mut Context<Self>) -> Self {
         payload.telemetry.window_open_ms =
@@ -1685,15 +1709,22 @@ impl LokalApp {
     }
 
     pub fn pick_download_folder(&mut self, cx: &mut Context<Self>) {
-        if let Some(folder) = rfd::FileDialog::new()
-            .set_title("Select Download Folder for Lokal")
-            .pick_folder()
-        {
-            self.settings.download_folder = Some(folder.to_string_lossy().into_owned());
-            self.save_settings();
-            self.toast(format!("Download folder set to {}", folder.display()));
-            cx.notify();
-        }
+        cx.spawn(async move |this, cx| {
+            if let Some(folder) = rfd::AsyncFileDialog::new()
+                .set_title("Select Download Folder for Lokal")
+                .pick_folder()
+                .await
+            {
+                let folder = folder.path().to_path_buf();
+                let _ = this.update(cx, |this, cx| {
+                    this.settings.download_folder = Some(folder.to_string_lossy().into_owned());
+                    this.save_settings();
+                    this.toast(format!("Download folder set to {}", folder.display()));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn reset_download_folder(&mut self, cx: &mut Context<Self>) {
@@ -2547,27 +2578,37 @@ impl LokalApp {
         let Some(track) = self.current_track().cloned() else {
             return;
         };
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Import .lrc or .ttml Lyrics")
-            .add_filter("Lyrics", &["lrc", "ttml", "txt"])
-            .pick_file()
-        {
-            if let Ok(raw) = std::fs::read_to_string(&path) {
-                if let Some(doc) = parse_lyrics(&raw, "Imported File") {
-                    let ltype = if doc.synced { "synced" } else { "plain" };
-                    let _ = self
-                        .db
-                        .save_cached_lyrics(&track.id, ltype, &raw, "Imported File");
-                    self.current_lyrics = Some(doc);
-                    self.last_scrolled_lyric_line = None;
-                    self.sync_remote_queue_and_lyrics();
-                    self.toast("Imported lyrics and saved to cache");
-                } else {
-                    self.toast("Could not parse lyrics file");
+        cx.spawn(async move |this, cx| {
+            if let Some(path) = rfd::AsyncFileDialog::new()
+                .set_title("Import .lrc or .ttml Lyrics")
+                .add_filter("Lyrics", &["lrc", "ttml", "txt"])
+                .pick_file()
+                .await
+            {
+                let path = path.path().to_path_buf();
+                if let Ok(raw) = std::fs::read_to_string(path) {
+                    if let Some(doc) = parse_lyrics(&raw, "Imported File") {
+                        let ltype = if doc.synced { "synced" } else { "plain" };
+                        let _ = this.update(cx, |this, cx| {
+                            let _ = this
+                                .db
+                                .save_cached_lyrics(&track.id, ltype, &raw, "Imported File");
+                            this.current_lyrics = Some(doc);
+                            this.last_scrolled_lyric_line = None;
+                            this.sync_remote_queue_and_lyrics();
+                            this.toast("Imported lyrics and saved to cache");
+                            cx.notify();
+                        });
+                    } else {
+                        let _ = this.update(cx, |this, cx| {
+                            this.toast("Could not parse lyrics file");
+                            cx.notify();
+                        });
+                    }
                 }
             }
-        }
-        cx.notify();
+        })
+        .detach();
     }
 
     pub fn begin_edit_tags_for(&mut self, track_idx: usize, cx: &mut Context<Self>) {
@@ -2708,40 +2749,55 @@ impl LokalApp {
     }
 
     pub fn export_history_json(&mut self, cx: &mut Context<Self>) {
-        if let Some(dest) = rfd::FileDialog::new()
-            .set_title("Export Listening History JSON")
-            .set_file_name("lokal-listening-history.json")
-            .add_filter("JSON", &["json"])
-            .save_file()
-        {
-            match self
-                .db
-                .export_play_history_json()
-                .and_then(|json| Ok(std::fs::write(&dest, json)?))
+        cx.spawn(async move |this, cx| {
+            if let Some(dest) = rfd::AsyncFileDialog::new()
+                .set_title("Export Listening History JSON")
+                .set_file_name("lokal-listening-history.json")
+                .add_filter("JSON", &["json"])
+                .save_file()
+                .await
             {
-                Ok(()) => self.toast(format!("Exported history to {}", dest.display())),
-                Err(e) => self.toast(format!("Export failed: {e}")),
+                let dest = dest.path().to_path_buf();
+                let _ = this.update(cx, |this, cx| {
+                    match this
+                        .db
+                        .export_play_history_json()
+                        .and_then(|json| Ok(std::fs::write(&dest, json)?))
+                    {
+                        Ok(()) => this.toast(format!("Exported history to {}", dest.display())),
+                        Err(e) => this.toast(format!("Export failed: {e}")),
+                    }
+                    cx.notify();
+                });
             }
-        }
-        cx.notify();
+        })
+        .detach();
     }
 
     pub fn backup_settings_json(&mut self, cx: &mut Context<Self>) {
-        if let Some(dest) = rfd::FileDialog::new()
-            .set_title("Backup Lokal Settings JSON")
-            .set_file_name("lokal-settings-backup.json")
-            .add_filter("JSON", &["json"])
-            .save_file()
-        {
-            match serde_json::to_string_pretty(&self.settings)
-                .map_err(anyhow::Error::from)
-                .and_then(|json| Ok(std::fs::write(&dest, json)?))
+        let settings = self.settings.clone();
+        cx.spawn(async move |this, cx| {
+            if let Some(dest) = rfd::AsyncFileDialog::new()
+                .set_title("Backup Lokal Settings JSON")
+                .set_file_name("lokal-settings-backup.json")
+                .add_filter("JSON", &["json"])
+                .save_file()
+                .await
             {
-                Ok(()) => self.toast(format!("Backed up settings to {}", dest.display())),
-                Err(e) => self.toast(format!("Backup failed: {e}")),
+                let dest = dest.path().to_path_buf();
+                let _ = this.update(cx, |this, cx| {
+                    match serde_json::to_string_pretty(&settings)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|json| Ok(std::fs::write(&dest, json)?))
+                    {
+                        Ok(()) => this.toast(format!("Backed up settings to {}", dest.display())),
+                        Err(e) => this.toast(format!("Backup failed: {e}")),
+                    }
+                    cx.notify();
+                });
             }
-        }
-        cx.notify();
+        })
+        .detach();
     }
 
     pub fn start_spectral_audit(&mut self, cx: &mut Context<Self>) {
@@ -2785,19 +2841,26 @@ impl LokalApp {
     }
 
     pub fn pick_and_scan_folder(&mut self, cx: &mut Context<Self>) {
-        if let Some(folder) = rfd::FileDialog::new()
-            .set_title("Select Music Folder for Lokal")
-            .pick_folder()
-        {
-            if !self.music_folders.contains(&folder) {
-                self.music_folders.push(folder);
-                let _ = self.db.save_music_folders(&self.music_folders);
-                if self.settings.watch_folders {
-                    self.watcher.watch_folders(&self.music_folders);
-                }
+        cx.spawn(async move |this, cx| {
+            if let Some(folder) = rfd::AsyncFileDialog::new()
+                .set_title("Select Music Folder for Lokal")
+                .pick_folder()
+                .await
+            {
+                let folder = folder.path().to_path_buf();
+                let _ = this.update(cx, |this, cx| {
+                    if add_music_folder_once(&mut this.music_folders, folder) {
+                        let _ = this.db.save_music_folders(&this.music_folders);
+                        if this.settings.watch_folders {
+                            this.watcher.watch_folders(&this.music_folders);
+                        }
+                    }
+                    this.start_background_scan(cx);
+                    cx.notify();
+                });
             }
-            self.start_background_scan(cx);
-        }
+        })
+        .detach();
     }
 
     pub fn remove_music_folder(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -2905,55 +2968,69 @@ impl LokalApp {
             _ => "Lokal Selection".into(),
         };
         let default_file = format!("{}.m3u8", pl_name.replace(['/', '\\', ':'], "_"));
-        if let Some(dest) = rfd::FileDialog::new()
-            .set_title("Export Playlist as M3U8")
-            .set_file_name(&default_file)
-            .add_filter("M3U8 Playlist", &["m3u8", "m3u"])
-            .save_file()
-        {
-            let refs: Vec<&Track> = self
-                .filtered_tracks
-                .iter()
-                .filter_map(|&i| self.library.tracks.get(i))
-                .collect();
-            match export_m3u8(&dest, &pl_name, &refs) {
-                Ok(n) => self.toast(format!("Exported {n} tracks to {}", dest.display())),
-                Err(e) => self.toast(format!("Export failed: {e}")),
+        let tracks: Vec<Track> = self
+            .filtered_tracks
+            .iter()
+            .filter_map(|&i| self.library.tracks.get(i).cloned())
+            .collect();
+        cx.spawn(async move |this, cx| {
+            if let Some(dest) = rfd::AsyncFileDialog::new()
+                .set_title("Export Playlist as M3U8")
+                .set_file_name(&default_file)
+                .add_filter("M3U8 Playlist", &["m3u8", "m3u"])
+                .save_file()
+                .await
+            {
+                let dest = dest.path().to_path_buf();
+                let _ = this.update(cx, |this, cx| {
+                    let refs: Vec<&Track> = tracks.iter().collect();
+                    match export_m3u8(&dest, &pl_name, &refs) {
+                        Ok(n) => this.toast(format!("Exported {n} tracks to {}", dest.display())),
+                        Err(e) => this.toast(format!("Export failed: {e}")),
+                    }
+                    cx.notify();
+                });
             }
-        }
-        cx.notify();
+        })
+        .detach();
     }
 
     pub fn import_m3u_playlist(&mut self, cx: &mut Context<Self>) {
-        if let Some(src) = rfd::FileDialog::new()
-            .set_title("Import M3U / M3U8 Playlist")
-            .add_filter("Playlists", &["m3u8", "m3u"])
-            .pick_file()
-        {
-            match import_m3u_matching(&src, &self.library) {
-                Ok((name, matched_ids)) => {
-                    if matched_ids.is_empty() {
-                        self.toast("No library tracks matched paths in that M3U file");
-                    } else if let Ok(mut pl) = self.db.create_playlist(&name) {
-                        for tid in &matched_ids {
-                            let _ = self.db.add_track_to_playlist(&pl.id, tid);
+        cx.spawn(async move |this, cx| {
+            if let Some(src) = rfd::AsyncFileDialog::new()
+                .set_title("Import M3U / M3U8 Playlist")
+                .add_filter("Playlists", &["m3u8", "m3u"])
+                .pick_file()
+                .await
+            {
+                let src = src.path().to_path_buf();
+                let _ = this.update(cx, |this, cx| {
+                    match import_m3u_matching(&src, &this.library) {
+                        Ok((name, matched_ids)) => {
+                            if matched_ids.is_empty() {
+                                this.toast("No library tracks matched paths in that M3U file");
+                            } else if let Ok(mut pl) = this.db.create_playlist(&name) {
+                                for tid in &matched_ids {
+                                    let _ = this.db.add_track_to_playlist(&pl.id, tid);
+                                }
+                                pl.track_ids = matched_ids.clone();
+                                let id = pl.id.clone();
+                                this.playlists.insert(0, pl);
+                                this.sync_remote_library();
+                                this.toast(format!(
+                                    "Imported \"{name}\" ({} matched tracks)",
+                                    matched_ids.len()
+                                ));
+                                this.navigate(NavPage::Playlist(id), cx);
+                            }
                         }
-                        pl.track_ids = matched_ids.clone();
-                        let id = pl.id.clone();
-                        self.playlists.insert(0, pl);
-                        self.sync_remote_library();
-                        self.toast(format!(
-                            "Imported \"{name}\" ({} matched tracks)",
-                            matched_ids.len()
-                        ));
-                        self.navigate(NavPage::Playlist(id), cx);
-                        return;
+                        Err(e) => this.toast(format!("M3U import failed: {e}")),
                     }
-                }
-                Err(e) => self.toast(format!("M3U import failed: {e}")),
+                    cx.notify();
+                });
             }
-        }
-        cx.notify();
+        })
+        .detach();
     }
 
     pub fn generate_demo_track(&mut self, cx: &mut Context<Self>) {
