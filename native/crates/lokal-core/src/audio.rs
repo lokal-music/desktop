@@ -6,6 +6,7 @@ use parking_lot::Mutex;
 use ringbuf::HeapRb;
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -17,7 +18,7 @@ use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::Time;
 
@@ -50,7 +51,9 @@ pub struct AudioSnapshot {
     pub position_secs: f64,
     pub duration_secs: f64,
     pub volume: f32,
+    pub speed: f32,
     pub muted: bool,
+    pub is_live_stream: bool,
     pub track_ended: bool,
     pub spectrum: [f32; SPECTRUM_BANDS],
     pub pipeline: AudioPipelineInfo,
@@ -60,7 +63,11 @@ pub struct AudioSnapshot {
 struct SharedPlaybackState {
     is_playing: AtomicBool,
     muted: AtomicBool,
+    is_live_stream: AtomicBool,
     volume_bits: AtomicU32,
+    speed_bits: AtomicU32,
+    replaygain_lin_bits: AtomicU32,
+    fade_secs_bits: AtomicU32,
     samples_played: AtomicU64,
     sample_rate: AtomicU32,
     duration_millis: AtomicU64,
@@ -78,7 +85,11 @@ impl SharedPlaybackState {
         Self {
             is_playing: AtomicBool::new(false),
             muted: AtomicBool::new(false),
+            is_live_stream: AtomicBool::new(false),
             volume_bits: AtomicU32::new(0.85f32.to_bits()),
+            speed_bits: AtomicU32::new(1.0f32.to_bits()),
+            replaygain_lin_bits: AtomicU32::new(1.0f32.to_bits()),
+            fade_secs_bits: AtomicU32::new(0.0f32.to_bits()),
             samples_played: AtomicU64::new(0),
             sample_rate: AtomicU32::new(48_000),
             duration_millis: AtomicU64::new(0),
@@ -95,6 +106,18 @@ impl SharedPlaybackState {
     fn volume(&self) -> f32 {
         f32::from_bits(self.volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
     }
+
+    fn speed(&self) -> f32 {
+        f32::from_bits(self.speed_bits.load(Ordering::Relaxed)).clamp(0.5, 2.0)
+    }
+
+    fn replaygain_linear(&self) -> f32 {
+        f32::from_bits(self.replaygain_lin_bits.load(Ordering::Relaxed)).clamp(0.1, 3.0)
+    }
+
+    fn fade_secs(&self) -> f32 {
+        f32::from_bits(self.fade_secs_bits.load(Ordering::Relaxed)).clamp(0.0, 12.0)
+    }
 }
 
 struct DecoderControl {
@@ -104,13 +127,43 @@ struct DecoderControl {
 
 const NO_SEEK: u64 = u64::MAX;
 
+/// Streaming non-seekable HTTP adapter for live Internet Radio playback through Symphonia.
+struct HttpStreamSource {
+    reader: Box<dyn Read + Send + Sync>,
+}
+
+impl Read for HttpStreamSource {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reader.read(buf)
+    }
+}
+
+impl Seek for HttpStreamSource {
+    fn seek(&mut self, _pos: SeekFrom) -> io::Result<u64> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "live HTTP radio stream is not seekable",
+        ))
+    }
+}
+
+impl MediaSource for HttpStreamSource {
+    fn is_seekable(&self) -> bool {
+        false
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        None
+    }
+}
+
 pub struct AudioEngine {
     shared: Arc<SharedPlaybackState>,
     selected_device: Option<String>,
     _stream: Option<cpal::Stream>,
     decoder_ctrl: Option<Arc<DecoderControl>>,
     decoder_thread: Option<JoinHandle<()>>,
-    current_path: Option<String>,
+    current_source: Option<String>,
 }
 
 impl AudioEngine {
@@ -121,7 +174,7 @@ impl AudioEngine {
             _stream: None,
             decoder_ctrl: None,
             decoder_thread: None,
-            current_path: None,
+            current_source: None,
         }
     }
 
@@ -153,10 +206,14 @@ impl AudioEngine {
 
     pub fn set_output_device(&mut self, device_name: Option<String>) -> Result<()> {
         self.selected_device = device_name;
-        if let Some(path) = self.current_path.clone() {
+        if let Some(src) = self.current_source.clone() {
             let pos = self.position_secs();
             let was_playing = self.shared.is_playing.load(Ordering::Acquire);
-            self.load_and_play(&path, pos)?;
+            if src.starts_with("http://") || src.starts_with("https://") {
+                self.load_and_play_url(&src, None)?;
+            } else {
+                self.load_and_play(&src, pos)?;
+            }
             if !was_playing {
                 self.pause();
             }
@@ -180,13 +237,74 @@ impl AudioEngine {
         self.shared.samples_played.store(0, Ordering::Release);
         self.shared.eof_decoded.store(false, Ordering::Release);
         self.shared.track_ended.store(false, Ordering::Release);
+        self.shared.is_live_stream.store(false, Ordering::Release);
         *self.shared.spectrum.lock() = [0.0; SPECTRUM_BANDS];
+    }
+
+    /// Play a live Internet Radio HTTP stream natively through Symphonia + EQ + FFT + CPAL.
+    pub fn load_and_play_url(&mut self, url: &str, codec_hint: Option<&str>) -> Result<()> {
+        self.stop();
+        *self.shared.last_error.lock() = None;
+        self.current_source = Some(url.to_string());
+
+        let agent = ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(6)))
+            .build()
+            .new_agent();
+        let resp = agent
+            .get(url)
+            .header("User-Agent", "Lokal-Rust/2.0")
+            .call()
+            .map_err(|e| anyhow!("radio stream connect failed: {e}"))?;
+
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+
+        let reader: Box<dyn Read + Send + Sync> = Box::new(resp.into_body().into_reader());
+        let source = HttpStreamSource { reader };
+        let mss = MediaSourceStream::new(Box::new(source), Default::default());
+
+        let mut hint = Hint::new();
+        if !content_type.is_empty() {
+            let mime = content_type.split(';').next().unwrap_or("").trim();
+            if !mime.is_empty() {
+                hint.mime_type(mime);
+            }
+        }
+        if let Some(c) = codec_hint {
+            let lc = c.to_ascii_lowercase();
+            if lc.contains("mp3") {
+                hint.with_extension("mp3");
+            } else if lc.contains("aac") {
+                hint.with_extension("aac");
+            } else if lc.contains("ogg") || lc.contains("vorbis") {
+                hint.with_extension("ogg");
+            } else if lc.contains("flac") {
+                hint.with_extension("flac");
+            }
+        }
+
+        let format = symphonia::default::get_probe()
+            .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+            .map_err(|e| anyhow!("could not decode radio stream ({content_type}): {e}"))?;
+
+        self.start_format_pipeline(
+            format,
+            codec_hint.unwrap_or("LIVE STREAM").to_uppercase(),
+            url.to_string(),
+            0.0,
+            true,
+        )
     }
 
     pub fn load_and_play(&mut self, file_path: &str, start_secs: f64) -> Result<()> {
         self.stop();
         *self.shared.last_error.lock() = None;
-        self.current_path = Some(file_path.to_string());
+        self.current_source = Some(file_path.to_string());
 
         let path = Path::new(file_path);
         if !path.exists() {
@@ -195,24 +313,40 @@ impl AudioEngine {
             return Err(anyhow!(msg));
         }
 
-        // Probe file to get native sample rate/channels before opening output device
         let file = File::open(path).with_context(|| format!("open {file_path}"))?;
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
         let mut hint = Hint::new();
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             hint.with_extension(ext);
         }
-        let mut format = symphonia::default::get_probe()
+        let format = symphonia::default::get_probe()
             .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
             .map_err(|e| anyhow!("unsupported or unreadable audio file: {e}"))?;
 
+        let codec_name = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("PCM")
+            .to_uppercase();
+
+        self.start_format_pipeline(format, codec_name, file_path.to_string(), start_secs, false)
+    }
+
+    fn start_format_pipeline(
+        &mut self,
+        mut format: Box<dyn symphonia::core::formats::FormatReader>,
+        codec_name: String,
+        source_label: String,
+        start_secs: f64,
+        is_live: bool,
+    ) -> Result<()> {
         let track = format
             .default_track(TrackType::Audio)
-            .ok_or_else(|| anyhow!("no audio track found in {file_path}"))?;
+            .ok_or_else(|| anyhow!("no audio track found in {source_label}"))?;
         let track_id = track.id;
         let codec_params = match track.codec_params.clone() {
             Some(CodecParameters::Audio(p)) => p,
-            _ => return Err(anyhow!("track has no audio codec parameters in {file_path}")),
+            _ => return Err(anyhow!("track has no audio codec parameters in {source_label}")),
         };
         let source_sr = codec_params.sample_rate.unwrap_or(44_100);
         let source_ch = codec_params
@@ -222,17 +356,15 @@ impl AudioEngine {
             .unwrap_or(2)
             .max(1);
         let source_bits = codec_params.bits_per_sample;
-        let duration_secs = track
-            .num_frames
-            .map(|n| n as f64 / source_sr as f64)
-            .unwrap_or(0.0);
-        let codec_name = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("PCM")
-            .to_uppercase();
+        let duration_secs = if is_live {
+            0.0
+        } else {
+            track
+                .num_frames
+                .map(|n| n as f64 / source_sr as f64)
+                .unwrap_or(0.0)
+        };
 
-        // Pick CPAL output device (prefer matching source sample rate if supported!)
         let host = cpal::default_host();
         let device = self
             .selected_device
@@ -266,11 +398,13 @@ impl AudioEngine {
         );
         self.shared.eof_decoded.store(false, Ordering::Release);
         self.shared.track_ended.store(false, Ordering::Release);
+        self.shared.is_live_stream.store(is_live, Ordering::Release);
         self.shared.is_playing.store(true, Ordering::Release);
 
         {
             let eq = self.shared.eq_settings.lock();
             let vol = self.shared.volume();
+            let speed = self.shared.speed();
             *self.shared.pipeline.lock() = AudioPipelineInfo {
                 device_name: device_name.clone(),
                 source_codec: codec_name,
@@ -279,17 +413,16 @@ impl AudioEngine {
                 source_channels: source_ch,
                 output_sample_rate: out_sr,
                 output_channels: out_ch,
-                resampled: source_sr != out_sr,
+                resampled: source_sr != out_sr || (speed - 1.0).abs() > 0.01,
                 eq_active: eq.enabled && eq.gains_db.iter().any(|g| g.abs() >= 0.05),
                 volume_attenuated: (vol - 1.0).abs() > 0.01,
                 buffer_fill_pct: 0,
             };
         }
 
-        // Spawn decoder thread (owns symphonia format + decoder)
         let ctrl = Arc::new(DecoderControl {
             stop: AtomicBool::new(false),
-            seek_millis: AtomicU64::new(if start_secs > 0.05 {
+            seek_millis: AtomicU64::new(if !is_live && start_secs > 0.05 {
                 (start_secs * 1000.0) as u64
             } else {
                 NO_SEEK
@@ -297,7 +430,6 @@ impl AudioEngine {
         });
         let ctrl_thread = Arc::clone(&ctrl);
         let shared_dec = Arc::clone(&self.shared);
-        let path_owned = file_path.to_string();
 
         let handle = thread::Builder::new()
             .name("lokal-decoder".to_string())
@@ -308,7 +440,7 @@ impl AudioEngine {
                     Ok(d) => d,
                     Err(e) => {
                         *shared_dec.last_error.lock() =
-                            Some(format!("decoder init failed for {path_owned}: {e}"));
+                            Some(format!("decoder init failed for {source_label}: {e}"));
                         shared_dec.eof_decoded.store(true, Ordering::Release);
                         return;
                     }
@@ -326,26 +458,26 @@ impl AudioEngine {
                         break;
                     }
 
-                    // Handle pending seek request
-                    let pending_seek = ctrl_thread.seek_millis.swap(NO_SEEK, Ordering::AcqRel);
-                    if pending_seek != NO_SEEK {
-                        let secs = pending_seek as f64 / 1000.0;
-                        let seek_to = SeekTo::Time {
-                            time: Time::try_from_secs_f64(secs).unwrap_or(Time::ZERO),
-                            track_id: Some(track_id),
-                        };
-                        if format.seek(SeekMode::Coarse, seek_to).is_ok() {
-                            decoder.reset();
-                            shared_dec.samples_played.store(
-                                (secs * out_sr as f64) as u64,
-                                Ordering::Release,
-                            );
-                            shared_dec.eof_decoded.store(false, Ordering::Release);
-                            shared_dec.track_ended.store(false, Ordering::Release);
+                    if !is_live {
+                        let pending_seek = ctrl_thread.seek_millis.swap(NO_SEEK, Ordering::AcqRel);
+                        if pending_seek != NO_SEEK {
+                            let secs = pending_seek as f64 / 1000.0;
+                            let seek_to = SeekTo::Time {
+                                time: Time::try_from_secs_f64(secs).unwrap_or(Time::ZERO),
+                                track_id: Some(track_id),
+                            };
+                            if format.seek(SeekMode::Coarse, seek_to).is_ok() {
+                                decoder.reset();
+                                shared_dec.samples_played.store(
+                                    (secs * out_sr as f64) as u64,
+                                    Ordering::Release,
+                                );
+                                shared_dec.eof_decoded.store(false, Ordering::Release);
+                                shared_dec.track_ended.store(false, Ordering::Release);
+                            }
                         }
                     }
 
-                    // Backpressure when ring buffer is >75% full
                     if prod.vacant_len() < 8192 {
                         thread::sleep(Duration::from_millis(8));
                         continue;
@@ -355,7 +487,6 @@ impl AudioEngine {
                         Ok(Some(pkt)) => pkt,
                         Ok(None) => {
                             shared_dec.eof_decoded.store(true, Ordering::Release);
-                            // Wait in case the user seeks back before stopping
                             while !ctrl_thread.stop.load(Ordering::Acquire)
                                 && ctrl_thread.seek_millis.load(Ordering::Acquire) == NO_SEEK
                             {
@@ -383,7 +514,6 @@ impl AudioEngine {
                     interleaved.clear();
                     convert_to_interleaved_f32(&decoded, &mut interleaved);
 
-                    // Normalize to stereo interleaved for uniform DSP + output mixing
                     stereo_buf.clear();
                     let frames = interleaved.len() / spec_ch;
                     stereo_buf.reserve(frames * 2);
@@ -398,9 +528,13 @@ impl AudioEngine {
                         stereo_buf.push(r);
                     }
 
-                    let to_push: &[f32] = if spec_sr != out_sr && spec_sr > 0 {
+                    let speed = if is_live { 1.0 } else { shared_dec.speed() as f64 };
+                    let needs_resample =
+                        (spec_sr != out_sr || (speed - 1.0).abs() > 0.005) && spec_sr > 0;
+
+                    let to_push: &[f32] = if needs_resample {
                         resampled_buf.clear();
-                        let ratio = spec_sr as f64 / out_sr as f64;
+                        let ratio = (spec_sr as f64 * speed) / out_sr as f64;
                         let in_frames = stereo_buf.len() / 2;
                         let mut pos = resample_frac;
                         while (pos as usize) < in_frames {
@@ -430,7 +564,7 @@ impl AudioEngine {
                     let mut offset = 0;
                     while offset < to_push.len() {
                         if ctrl_thread.stop.load(Ordering::Acquire)
-                            || ctrl_thread.seek_millis.load(Ordering::Acquire) != NO_SEEK
+                            || (!is_live && ctrl_thread.seek_millis.load(Ordering::Acquire) != NO_SEEK)
                         {
                             break;
                         }
@@ -443,7 +577,6 @@ impl AudioEngine {
                 }
             })?;
 
-        // Build CPAL output stream
         let shared_cb = Arc::clone(&self.shared);
         let mut eq = TenBandEq::new(out_sr);
         {
@@ -465,7 +598,11 @@ impl AudioEngine {
 
                     let playing = shared_cb.is_playing.load(Ordering::Acquire);
                     let muted = shared_cb.muted.load(Ordering::Acquire);
-                    let gain = if muted { 0.0 } else { shared_cb.volume() };
+                    let base_gain = if muted {
+                        0.0
+                    } else {
+                        shared_cb.volume() * shared_cb.replaygain_linear()
+                    };
 
                     let frames = data.len() / channels;
                     let mut frames_consumed = 0u64;
@@ -479,13 +616,28 @@ impl AudioEngine {
                         return;
                     }
 
+                    let fade_s = shared_cb.fade_secs() as f64;
+                    let dur_s = shared_cb.duration_millis.load(Ordering::Relaxed) as f64 / 1000.0;
+                    let played_start = shared_cb.samples_played.load(Ordering::Relaxed);
+                    let sr_f = out_sr.max(1) as f64;
+
                     let mut scratch = [0.0f32; 2];
                     for f in 0..frames {
                         let got = cons.pop_slice(&mut scratch);
                         let (l, r) = if got == 2 {
                             frames_consumed += 1;
+                            let mut env = 1.0f32;
+                            if fade_s > 0.1 && !is_live && dur_s > fade_s * 2.0 {
+                                let t = (played_start + frames_consumed) as f64 / sr_f;
+                                if t < fade_s {
+                                    env = (t / fade_s).clamp(0.0, 1.0) as f32;
+                                } else if dur_s - t < fade_s {
+                                    env = ((dur_s - t) / fade_s).clamp(0.0, 1.0) as f32;
+                                }
+                            }
+                            let g = base_gain * env;
                             let (el, er) = eq.process_stereo(scratch[0], scratch[1]);
-                            (el * gain, er * gain)
+                            ((el * g).clamp(-1.0, 1.0), (er * g).clamp(-1.0, 1.0))
                         } else {
                             (0.0, 0.0)
                         };
@@ -503,9 +655,12 @@ impl AudioEngine {
                         }
                     }
 
+                    // Advance playback clock scaled by playback speed
+                    let speed = if is_live { 1.0 } else { shared_cb.speed() as f64 };
+                    let clock_advance = (frames_consumed as f64 * speed).round() as u64;
                     shared_cb
                         .samples_played
-                        .fetch_add(frames_consumed, Ordering::Relaxed);
+                        .fetch_add(clock_advance, Ordering::Relaxed);
 
                     if frames_consumed == 0
                         && shared_cb.eof_decoded.load(Ordering::Acquire)
@@ -528,7 +683,9 @@ impl AudioEngine {
                         if let Some(mut p) = shared_cb.pipeline.try_lock() {
                             p.buffer_fill_pct = fill_pct;
                             p.eq_active = eq.is_active();
-                            p.volume_attenuated = (gain - 1.0).abs() > 0.01;
+                            p.resampled = p.source_sample_rate != p.output_sample_rate
+                                || (shared_cb.speed() - 1.0).abs() > 0.01;
+                            p.volume_attenuated = (base_gain - 1.0).abs() > 0.01;
                         }
                     }
                 },
@@ -561,6 +718,9 @@ impl AudioEngine {
     }
 
     pub fn seek(&self, target_secs: f64) {
+        if self.shared.is_live_stream.load(Ordering::Acquire) {
+            return;
+        }
         let clamped = target_secs.max(0.0);
         if let Some(ref ctrl) = self.decoder_ctrl {
             ctrl.seek_millis
@@ -574,6 +734,26 @@ impl AudioEngine {
         if v > 0.0 {
             self.shared.muted.store(false, Ordering::Relaxed);
         }
+    }
+
+    pub fn set_speed(&self, speed: f32) {
+        let s = speed.clamp(0.5, 2.0);
+        self.shared.speed_bits.store(s.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_fade_secs(&self, secs: f32) {
+        let s = secs.clamp(0.0, 12.0);
+        self.shared.fade_secs_bits.store(s.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_replaygain_db(&self, gain_db: Option<f32>) {
+        let lin = match gain_db {
+            Some(db) => 10.0f32.powf(db.clamp(-18.0, 12.0) / 20.0),
+            None => 1.0,
+        };
+        self.shared
+            .replaygain_lin_bits
+            .store(lin.to_bits(), Ordering::Relaxed);
     }
 
     pub fn toggle_mute(&self) -> bool {
@@ -612,7 +792,9 @@ impl AudioEngine {
             position_secs: self.position_secs(),
             duration_secs,
             volume: self.shared.volume(),
+            speed: self.shared.speed(),
             muted: self.shared.muted.load(Ordering::Relaxed),
+            is_live_stream: self.shared.is_live_stream.load(Ordering::Acquire),
             track_ended,
             spectrum: *self.shared.spectrum.lock(),
             pipeline: self.shared.pipeline.lock().clone(),

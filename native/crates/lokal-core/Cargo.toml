@@ -27,3 +27,4 @@ rayon.workspace = true
 ureq.workspace = true
 souvlaki.workspace = true
 sysinfo.workspace = true
+notify.workspace = true

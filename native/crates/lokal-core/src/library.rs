@@ -71,12 +71,21 @@ impl QualityFilter {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct GenreSummary {
+    pub name: String,
+    pub track_indices: Vec<usize>,
+    pub artwork_path: Option<String>,
+    pub total_duration_secs: f64,
+}
+
 #[derive(Debug, Default)]
 pub struct LibraryIndex {
     pub tracks: Vec<Track>,
     pub id_to_index: HashMap<String, usize>,
     pub albums: Vec<AlbumSummary>,
     pub artists: Vec<ArtistSummary>,
+    pub genres: Vec<GenreSummary>,
     pub mixes: Vec<MixCard>,
     pub stats: LibraryStats,
     /// Pre-lowercased search haystacks per track for sub-millisecond filtering at 50k+ tracks.
@@ -105,6 +114,7 @@ impl LibraryIndex {
 
         let mut album_map: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
         let mut artist_map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut genre_map: BTreeMap<String, (String, Vec<usize>)> = BTreeMap::new();
 
         for (i, t) in self.tracks.iter().enumerate() {
             self.id_to_index.insert(t.id.clone(), i);
@@ -139,6 +149,21 @@ impl LibraryIndex {
                 .entry(t.artist.to_ascii_lowercase())
                 .or_default()
                 .push(i);
+
+            if let Some(ref raw_genre) = t.genre {
+                for g in raw_genre
+                    .split([';', '/', ','])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let key = g.to_ascii_lowercase();
+                    genre_map
+                        .entry(key)
+                        .or_insert_with(|| (g.to_string(), Vec::new()))
+                        .1
+                        .push(i);
+                }
+            }
         }
 
         let mut albums: Vec<AlbumSummary> = album_map
@@ -208,10 +233,36 @@ impl LibraryIndex {
                 .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
         });
 
+        let mut genres: Vec<GenreSummary> = genre_map
+            .into_values()
+            .map(|(name, indices)| {
+                let artwork_path = indices
+                    .iter()
+                    .find_map(|&i| self.tracks[i].artwork_path.clone());
+                let total_duration_secs = indices
+                    .iter()
+                    .map(|&i| self.tracks[i].duration_secs.max(0.0))
+                    .sum();
+                GenreSummary {
+                    name,
+                    track_indices: indices,
+                    artwork_path,
+                    total_duration_secs,
+                }
+            })
+            .collect();
+        genres.sort_by(|a, b| {
+            b.track_indices
+                .len()
+                .cmp(&a.track_indices.len())
+                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        });
+
         stats.total_albums = albums.len();
         stats.total_artists = artists.len();
         self.albums = albums;
         self.artists = artists;
+        self.genres = genres;
         self.stats = stats;
         self.mixes = self.build_mixes();
     }

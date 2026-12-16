@@ -1,4 +1,5 @@
 mod app;
+mod extra_pages;
 mod pages;
 mod theme;
 mod views;

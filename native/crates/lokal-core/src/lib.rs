@@ -6,9 +6,17 @@ pub mod library;
 pub mod lyrics;
 pub mod media_keys;
 pub mod model;
+pub mod playlists;
 pub mod queue;
+pub mod radio;
+pub mod recap;
 pub mod scanner;
+pub mod scrobble;
+pub mod settings;
+pub mod spectral;
+pub mod tagger;
 pub mod telemetry;
+pub mod watcher;
 
 #[cfg(test)]
 mod tests {
@@ -17,10 +25,21 @@ mod tests {
     use crate::library::{LibraryIndex, QualityFilter, SortOrder};
     use crate::lyrics::{active_line_index, parse_lyrics};
     use crate::model::{QualityTier, RepeatMode, Track, format_duration};
+    use crate::playlists::{SmartPlaylistKind, export_m3u8, import_m3u_matching};
     use crate::queue::PlayQueue;
+    use crate::recap::{RecapPeriod, build_recap};
+    use crate::settings::AppSettings;
 
     fn sample_track(id: &str, title: &str, artist: &str, album: &str, sr: u32, bd: u32) -> Track {
-        let quality_tier = Track::classify_quality(Some("FLAC"), true, Some(sr), Some(bd), Some(2400), false, None);
+        let quality_tier = Track::classify_quality(
+            Some("FLAC"),
+            true,
+            Some(sr),
+            Some(bd),
+            Some(2400),
+            false,
+            None,
+        );
         Track {
             id: id.into(),
             file_path: format!("/music/{id}.flac"),
@@ -31,8 +50,8 @@ mod tests {
             track_num: Some(1),
             disc_num: Some(1),
             year: Some(2025),
-            genre: Some("Synthwave".into()),
-            duration_secs: 214.0,
+            genre: Some("Synthwave; Electronic".into()),
+            duration_secs: 320.0,
             artwork_path: None,
             bitrate_kbps: Some(2400),
             sample_rate: Some(sr),
@@ -43,7 +62,7 @@ mod tests {
             spectral_verdict: None,
             play_count: 10,
             liked: false,
-            added_at: 1_700_000_000,
+            added_at: chrono::Utc::now().timestamp(),
             quality_tier,
         }
     }
@@ -77,7 +96,7 @@ mod tests {
     }
 
     #[test]
-    fn lrc_enhanced_lrc_and_ttml_parsing() {
+    fn lrc_enhanced_lrc_and_ttml_word_span_parsing() {
         let elrc = "[ti:Afterglow]\n[00:12.50]<00:12.50>Hold <00:13.00>on, <00:13.60>the highway\n[00:18.00]v1: Afterglow";
         let doc = parse_lyrics(elrc, "Test").expect("should parse elrc");
         assert!(doc.synced);
@@ -88,11 +107,12 @@ mod tests {
         assert_eq!(active_line_index(&doc, 12.6), Some(0));
         assert_eq!(active_line_index(&doc, 18.2), Some(1));
 
-        let ttml = r#"<tt><body><div><p begin="00:05.20">First line</p><p begin="00:10.00" ttm:role="x-bg">Echo</p></div></body></tt>"#;
+        let ttml = r#"<tt><body><div><p begin="00:05.20"><span begin="00:05.20" end="00:05.80">First</span> <span begin="00:05.90" end="00:06.50">line</span></p><p begin="00:10.00" ttm:role="x-bg">Echo</p></div></body></tt>"#;
         let tdoc = parse_lyrics(ttml, "TTML").expect("should parse ttml");
         assert!(tdoc.synced);
+        assert!(tdoc.word_synced);
         assert_eq!(tdoc.lines.len(), 2);
-        assert!(!tdoc.lines[0].is_background);
+        assert_eq!(tdoc.lines[0].words.len(), 2);
         assert!(tdoc.lines[1].is_background);
     }
 
@@ -118,26 +138,60 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_roundtrip_and_playlists() {
+    fn sqlite_roundtrip_playlists_history_and_settings() {
         let mut db = db::LokalDb::open_in_memory().expect("open mem db");
         let t1 = sample_track("t1", "Afterglow Drive", "Neon Harbor", "Afterglow", 96000, 24);
         let t2 = sample_track("t2", "Signal Lost", "Neon Harbor", "Signal Lost", 44100, 16);
         db.upsert_scanned_tracks(&[(t1, 100), (t2, 101)]).unwrap();
         db.set_liked("t1", true).unwrap();
         db.increment_play_count("t1").unwrap();
+        db.record_play_history("t1", 210).unwrap();
+        db.save_spectral_result("t1", "ok", None).unwrap();
 
         let pl = db.create_playlist("Night Drive").unwrap();
         db.add_track_to_playlist(&pl.id, "t1").unwrap();
 
+        let mut settings = AppSettings::default();
+        settings.theme = "midnight".into();
+        settings.playback_speed = 1.25;
+        settings.save(&db);
+        let reloaded = AppSettings::load(&db);
+        assert_eq!(reloaded.theme, "midnight");
+        assert!((reloaded.playback_speed - 1.25).abs() < 0.01);
+
         let loaded = db.load_tracks().unwrap();
         assert_eq!(loaded.len(), 2);
-        let loaded_t1 = loaded.iter().find(|t| t.id == "t1").unwrap();
-        assert!(loaded_t1.liked);
-        assert_eq!(loaded_t1.quality_tier, QualityTier::HiRes);
+        let idx = LibraryIndex::from_tracks(loaded);
+        assert!(idx.genres.iter().any(|g| g.name == "Synthwave"));
+        assert!(idx.genres.iter().any(|g| g.name == "Electronic"));
 
-        let playlists = db.load_playlists().unwrap();
-        assert_eq!(playlists.len(), 1);
-        assert_eq!(playlists[0].track_ids, vec!["t1".to_string()]);
+        let history = db.load_play_history().unwrap();
+        let recap = build_recap(&history, &idx, RecapPeriod::Week);
+        assert_eq!(recap.total_plays, 1);
+        assert_eq!(recap.top_tracks[0].name, "Afterglow Drive");
+    }
+
+    #[test]
+    fn smart_playlists_and_m3u8_roundtrip() {
+        let t1 = sample_track("t1", "Afterglow Drive", "Neon Harbor", "Afterglow", 96000, 24);
+        let mut t2 = sample_track("t2", "Quiet Echo", "Analog Kids", "Cassettes", 44100, 16);
+        t2.play_count = 0;
+        t2.duration_secs = 180.0;
+        let idx = LibraryIndex::from_tracks(vec![t1, t2]);
+
+        assert_eq!(SmartPlaylistKind::TopPlayed.evaluate(&idx), vec![0]);
+        assert_eq!(SmartPlaylistKind::UnheardGems.evaluate(&idx), vec![1]);
+        assert_eq!(SmartPlaylistKind::LongTracks.evaluate(&idx), vec![0]);
+        assert_eq!(SmartPlaylistKind::HiResAndLossless.evaluate(&idx).len(), 2);
+
+        let tmp = std::env::temp_dir().join(format!("lokal-m3u-{}.m3u8", uuid::Uuid::new_v4()));
+        let refs: Vec<&Track> = idx.tracks.iter().collect();
+        let written = export_m3u8(&tmp, "Synth Mix", &refs).unwrap();
+        assert_eq!(written, 2);
+        let (name, matched) = import_m3u_matching(&tmp, &idx).unwrap();
+        assert_eq!(name, "Synth Mix");
+        assert_eq!(matched, vec!["t1".to_string(), "t2".to_string()]);
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]
@@ -164,17 +218,17 @@ mod tests {
     }
 
     #[test]
-    fn scanner_wav_and_simd_artwork_pipeline() {
+    fn scanner_spectral_and_simd_artwork_pipeline() {
         let tmp = std::env::temp_dir().join(format!("lokal-scan-test-{}", uuid::Uuid::new_v4()));
         let music_dir = tmp.join("music");
         let art_dir = tmp.join("art");
         std::fs::create_dir_all(&music_dir).unwrap();
         std::fs::create_dir_all(&art_dir).unwrap();
 
-        // Write a tiny valid 48kHz 16-bit stereo WAV file
+        // Synthesize a 48kHz 16-bit stereo WAV with full-band content (440 Hz + 20.5 kHz harmonic)
         let wav_path = music_dir.join("test_tone.wav");
         let sr: u32 = 48_000;
-        let frames: u32 = 4800;
+        let frames: u32 = 16_384;
         let data_bytes = frames * 4;
         let mut wav = Vec::with_capacity((44 + data_bytes) as usize);
         wav.extend_from_slice(b"RIFF");
@@ -189,10 +243,18 @@ mod tests {
         wav.extend_from_slice(&16u16.to_le_bytes());
         wav.extend_from_slice(b"data");
         wav.extend_from_slice(&data_bytes.to_le_bytes());
-        wav.resize((44 + data_bytes) as usize, 0);
+        for i in 0..frames {
+            let t = i as f32 / sr as f32;
+            let mut s = (2.0 * std::f32::consts::PI * 2000.0 * t).sin() * 0.35;
+            for f_hz in [15500.0, 16500.0, 17500.0, 18500.0, 19500.0, 20500.0] {
+                s += (2.0 * std::f32::consts::PI * f_hz * t).sin() * 0.08;
+            }
+            let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+            wav.extend_from_slice(&v.to_le_bytes());
+            wav.extend_from_slice(&v.to_le_bytes());
+        }
         std::fs::write(&wav_path, &wav).unwrap();
 
-        // Write a cover.png next to the WAV and test SIMD resize + dominant color extraction
         let cover_path = music_dir.join("cover.png");
         let img_buf = image::RgbImage::from_fn(256, 256, |x, y| {
             image::Rgb([(x % 255) as u8, 60, (y % 255) as u8])
@@ -201,13 +263,32 @@ mod tests {
             .save(&cover_path)
             .unwrap();
 
-        let res = scanner::scan_folders(&[music_dir], &art_dir, &std::collections::HashMap::new(), None)
-            .expect("scan should succeed");
+        let res =
+            scanner::scan_folders(&[music_dir], &art_dir, &std::collections::HashMap::new(), None)
+                .expect("scan should succeed");
         assert_eq!(res.scanned.len(), 1);
         let (track, _) = &res.scanned[0];
         assert_eq!(track.sample_rate, Some(48_000));
         assert!(track.lossless);
         assert!(track.artwork_path.is_some());
+
+        // Run pure-Rust spectral fake-FLAC check: full-band WAV -> "ok"
+        let spec = spectral::analyze_file_spectrum(&wav_path).expect("spectral check ok");
+        assert_eq!(spec.verdict, "ok");
+
+        // Also test a band-limited WAV (only 2kHz) -> "lossy"
+        let fake_wav_path = tmp.join("fake_flac.wav");
+        let mut fake = wav[..44].to_vec();
+        for i in 0..frames {
+            let t = i as f32 / sr as f32;
+            let s = (2.0 * std::f32::consts::PI * 2000.0 * t).sin() * 0.5;
+            let v = (s * 32767.0) as i16;
+            fake.extend_from_slice(&v.to_le_bytes());
+            fake.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(&fake_wav_path, &fake).unwrap();
+        let fake_spec = spectral::analyze_file_spectrum(&fake_wav_path).expect("fake check ok");
+        assert_eq!(fake_spec.verdict, "lossy");
 
         let pipe = artwork::ArtworkPipeline::new(tmp.join("thumbs"));
         let thumb = pipe

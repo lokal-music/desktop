@@ -146,8 +146,16 @@ impl LokalDb {
                 key TEXT PRIMARY KEY,
                 value TEXT
             );
+            CREATE TABLE IF NOT EXISTS play_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL DEFAULT 'guest',
+                track_id TEXT NOT NULL,
+                seconds_played INTEGER DEFAULT 0,
+                played_at INTEGER DEFAULT (unixepoch())
+            );
             CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
             CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
+            CREATE INDEX IF NOT EXISTS idx_ph_time ON play_history(played_at);
             "#,
         )?;
 
@@ -161,6 +169,9 @@ impl LokalDb {
             ("bit_depth", "INTEGER"),
             ("atmos_verified", "INTEGER"),
             ("spectral_verdict", "TEXT"),
+            ("spectral_cutoff", "INTEGER"),
+            ("spectral_checked_at", "INTEGER"),
+            ("replaygain", "TEXT"),
         ] {
             if !existing_cols.contains(col) {
                 let _ = self
@@ -545,6 +556,77 @@ impl LokalDb {
         if let Some(first) = strings.first() {
             let _ = self.set_setting("music_folder", first);
         }
+        Ok(())
+    }
+
+    pub fn record_play_history(&self, track_id: &str, seconds_played: u64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO play_history (user_id, track_id, seconds_played, played_at) VALUES ('guest', ?1, ?2, unixepoch())",
+            params![track_id, seconds_played as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_play_history(&self) -> Result<Vec<crate::recap::PlayHistoryRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT track_id, COALESCE(seconds_played, 0), COALESCE(played_at, 0) FROM play_history ORDER BY played_at DESC LIMIT 50000",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(crate::recap::PlayHistoryRow {
+                    track_id: row.get(0)?,
+                    seconds_played: row.get::<_, i64>(1).unwrap_or(0).max(0) as u64,
+                    played_at: row.get(2)?,
+                })
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(rows)
+    }
+
+    pub fn save_spectral_result(
+        &self,
+        track_id: &str,
+        verdict: &str,
+        cutoff_hz: Option<u32>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET spectral_verdict = ?1, spectral_cutoff = ?2, spectral_checked_at = unixepoch() WHERE id = ?3",
+            params![verdict, cutoff_hz.map(|c| c as i64), track_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_track_metadata(&self, track_id: &str, edit: &crate::tagger::TagEdit) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET title = ?1, artist = ?2, album = ?3, genre = ?4, year = ?5, track_num = ?6 WHERE id = ?7",
+            params![
+                edit.title,
+                edit.artist,
+                edit.album,
+                edit.genre,
+                edit.year,
+                edit.track_num.map(|n| n as i64),
+                track_id
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_playlist(&self, playlist_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
+            params![playlist_id],
+        )?;
+        self.conn.execute("DELETE FROM playlists WHERE id = ?1", params![playlist_id])?;
+        Ok(())
+    }
+
+    pub fn remove_track_from_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2",
+            params![playlist_id, track_id],
+        )?;
         Ok(())
     }
 }

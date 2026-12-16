@@ -46,7 +46,7 @@ jobs:
             bin: lokal.exe
             archive: zip
           - label: macOS arm64
-            os: macos-14
+            os: macos-latest
             artifact: lokal-rust-alpha-macos-arm64
             bin: lokal
             archive: tar.gz
