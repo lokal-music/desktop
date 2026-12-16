@@ -100,21 +100,25 @@ jobs:
           - label: Windows x64
             os: windows-latest
             platform_id: windows-x64
+            rust_target: ""
             bin: lokal.exe
             package_kind: win-zip
           - label: macOS arm64
-            os: macos-15
+            os: macos-15-intel
             platform_id: macos-arm64
+            rust_target: aarch64-apple-darwin
             bin: lokal
             package_kind: mac-app-zip
           - label: macOS Intel x64
             os: macos-15-intel
             platform_id: macos-x64
+            rust_target: ""
             bin: lokal
             package_kind: mac-app-zip
           - label: Linux x64
             os: ubuntu-24.04
             platform_id: linux-x64
+            rust_target: ""
             bin: lokal
             package_kind: linux-tar
     runs-on: ${{ matrix.os }}
@@ -129,12 +133,23 @@ jobs:
             libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev \
             libvulkan-dev libgtk-3-dev libdbus-1-dev
       - uses: dtolnay/rust-toolchain@stable
+      - name: Add cross-compile Rust target
+        if: matrix.rust_target != ''
+        shell: bash
+        run: rustup target add "${{ matrix.rust_target }}"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native -> target
+          key: ${{ matrix.platform_id }}
       - name: Build release binary
         working-directory: native
-        run: cargo build --release --bin lokal
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.rust_target }}" ]; then
+            cargo build --release --bin lokal --target "${{ matrix.rust_target }}"
+          else
+            cargo build --release --bin lokal
+          fi
 
       - name: Package Windows ZIP
         if: matrix.package_kind == 'win-zip'
@@ -155,8 +170,14 @@ jobs:
           VER: ${{ needs.meta.outputs.version }}
         run: |
           mkdir -p "dist-pkg/Lokal Rust.app/Contents/MacOS" "dist-pkg/Lokal Rust.app/Contents/Resources" dist-out
-          cp "native/target/release/${{ matrix.bin }}" "dist-pkg/Lokal Rust.app/Contents/MacOS/lokal"
+          if [ -n "${{ matrix.rust_target }}" ]; then
+            BIN_PATH="native/target/${{ matrix.rust_target }}/release/${{ matrix.bin }}"
+          else
+            BIN_PATH="native/target/release/${{ matrix.bin }}"
+          fi
+          cp "$BIN_PATH" "dist-pkg/Lokal Rust.app/Contents/MacOS/lokal"
           chmod +x "dist-pkg/Lokal Rust.app/Contents/MacOS/lokal"
+          file "dist-pkg/Lokal Rust.app/Contents/MacOS/lokal"
           cat > "dist-pkg/Lokal Rust.app/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
