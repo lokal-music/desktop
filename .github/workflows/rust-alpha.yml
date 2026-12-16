@@ -151,7 +151,7 @@ jobs:
             cargo build --release --bin lokal
           fi
 
-      - name: Package Windows ZIP
+      - name: Package Windows portable ZIP
         if: matrix.package_kind == 'win-zip'
         shell: pwsh
         env:
@@ -162,6 +162,77 @@ jobs:
           Copy-Item "native/target/release/${{ matrix.bin }}" "dist-pkg/Lokal-Rust.exe"
           Copy-Item "native/README.md" "dist-pkg/README.md"
           Compress-Archive -Path "dist-pkg/*" -DestinationPath "dist-out/Lokal-Rust-$env:VER-${{ matrix.platform_id }}.zip"
+
+      - name: Install NSIS
+        if: matrix.package_kind == 'win-zip'
+        shell: pwsh
+        run: |
+          $nsisPath = Join-Path ${env:ProgramFiles(x86)} "NSIS\makensis.exe"
+          if (-not (Test-Path -LiteralPath $nsisPath)) {
+            choco install nsis --yes --no-progress
+          }
+          if (-not (Test-Path -LiteralPath $nsisPath)) {
+            throw "NSIS compiler not found at $nsisPath"
+          }
+
+      - name: Package Windows per-user installer
+        if: matrix.package_kind == 'win-zip'
+        shell: pwsh
+        env:
+          VER: ${{ needs.meta.outputs.version }}
+        run: |
+          $nsisPath = Join-Path ${env:ProgramFiles(x86)} "NSIS\makensis.exe"
+          $workspace = $env:GITHUB_WORKSPACE
+          $output = Join-Path $workspace "dist-out\Lokal-Rust-$env:VER-windows-x64-setup.exe"
+          $numericVersion = $env:VER -replace '[-+].*$', ''
+          $versionParts = @($numericVersion.Split('.'))
+          if ($versionParts.Count -lt 3 -or $versionParts.Count -gt 4 -or ($versionParts | Where-Object { $_ -notmatch '^\d+$' })) {
+            throw "Release version '$env:VER' cannot be represented as Windows file version metadata"
+          }
+          while ($versionParts.Count -lt 4) { $versionParts += '0' }
+          if ($versionParts | Where-Object { [int]$_ -gt 65535 }) {
+            throw "Release version '$env:VER' contains a component larger than Windows file version metadata supports"
+          }
+          $viProductVersion = $versionParts -join '.'
+          & $nsisPath `
+            "/DVERSION=$env:VER" `
+            "/DOUTPUT=$output" `
+            "/DVI_PRODUCT_VERSION=$viProductVersion" `
+            "/DAPP_ICON=$workspace\public\lokal-icon.ico" `
+            "/DAPP_BINARY=$workspace\native\target\release\lokal.exe" `
+            "/DAPP_README=$workspace\native\README.md" `
+            "native/installer/lokal-rust.nsi"
+          if ($LASTEXITCODE -ne 0) {
+            throw "NSIS failed to build the Lokal Rust installer (exit code $LASTEXITCODE)"
+          }
+
+      - name: Smoke-test Windows per-user installer
+        if: matrix.package_kind == 'win-zip'
+        shell: pwsh
+        env:
+          VER: ${{ needs.meta.outputs.version }}
+        run: |
+          $installer = Join-Path $PWD "dist-out/Lokal-Rust-$env:VER-windows-x64-setup.exe"
+          $installPath = Join-Path $env:RUNNER_TEMP "Lokal Rust Installer Smoke"
+          $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Lokal Rust"
+          $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Lokal Rust\Lokal Rust.lnk"
+
+          $install = Start-Process -FilePath $installer -ArgumentList "/S /D=$installPath" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Silent install failed with exit code $($install.ExitCode)" }
+          if (-not (Test-Path -LiteralPath (Join-Path $installPath "Lokal-Rust.exe"))) {
+            throw "Installer did not place Lokal-Rust.exe in the install directory"
+          }
+          if (-not (Test-Path -LiteralPath $shortcut)) { throw "Installer did not create its Start Menu shortcut" }
+          if (-not (Test-Path -LiteralPath $uninstallKey)) { throw "Installer did not register its per-user uninstall entry" }
+
+          $uninstaller = Join-Path $installPath "Uninstall.exe"
+          $remove = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Wait -PassThru
+          if ($remove.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($remove.ExitCode)" }
+          if (Test-Path -LiteralPath (Join-Path $installPath "Lokal-Rust.exe")) {
+            throw "Uninstaller left the application executable behind"
+          }
+          if (Test-Path -LiteralPath $shortcut) { throw "Uninstaller left the Start Menu shortcut behind" }
+          if (Test-Path -LiteralPath $uninstallKey) { throw "Uninstaller left the registry entry behind" }
 
       - name: Package macOS App Bundle ZIP
         if: matrix.package_kind == 'mac-app-zip'
@@ -307,9 +378,10 @@ jobs:
             - **Native Rust Audio Engine** — Symphonia + CPAL + lock-free ring buffer, 10-band biquad EQ, 32-band Hann FFT spectrum, pure-Rust Spectral Audit (fake-FLAC detector), inline Tag Editor, Internet Radio, Listening Recap, UPnP/DLNA casting, opt-in Discord RPC / ListenBrainz, and 4-mode GPU visualizers.
 
             ### First-Launch Notes
-            - **Windows:** Extract `Lokal-Rust-${{ env.VER }}-windows-x64.zip` and run `Lokal-Rust.exe`.
-            - **macOS:** Extract the ZIP for Apple Silicon (`macos-arm64`) or Intel (`macos-x64`). This preview is ad-hoc signed (not notarized); on first open, right-click `Lokal Rust.app` → **Open**, or run `xattr -dr com.apple.quarantine "Lokal Rust.app"`.
-            - **Linux:** Extract `Lokal-Rust-${{ env.VER }}-linux-x64.tar.gz` and run `./lokal-rust`.
+            - **Windows installer:** Run `Lokal-Rust-${{ env.VER }}-windows-x64-setup.exe` for a per-user install under `%LOCALAPPDATA%\Programs\Lokal Rust`, with a Start Menu shortcut and Windows uninstall entry. No administrator access is required.
+            - **Windows portable:** Extract `Lokal-Rust-${{ env.VER }}-windows-x64.zip` and run `Lokal-Rust.exe`; this does not register an installed app.
+            - **macOS app archive:** Extract the ZIP for Apple Silicon (`macos-arm64`) or Intel (`macos-x64`) and move `Lokal Rust.app` to `/Applications`. This preview is ad-hoc signed (not notarized); on first open, right-click the app → **Open**, or run `xattr -dr com.apple.quarantine "Lokal Rust.app"`.
+            - **Linux portable archive:** Extract `Lokal-Rust-${{ env.VER }}-linux-x64.tar.gz` and run `./lokal-rust`.
 
             ### Feedback
             Found a bug, audio quirk, or missing workflow vs. Electron Lokal? Open an issue at https://github.com/lokal-music/desktop/issues and mention **Lokal Rust ${{ env.VER }}**.

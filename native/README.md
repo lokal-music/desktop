@@ -65,10 +65,18 @@ sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev \
   libgtk-3-dev libdbus-1-dev
 ```
 
+## Install Lokal Rust Preview Builds
+
+- **Windows installer:** Run `Lokal-Rust-<version>-windows-x64-setup.exe`. It installs per-user to `%LOCALAPPDATA%\Programs\Lokal Rust`, creates a Start Menu shortcut, and registers an uninstall entry. It does not require administrator access or replace the Electron app.
+- **Windows portable:** Extract `Lokal-Rust-<version>-windows-x64.zip` and run `Lokal-Rust.exe`. This is a portable app, not an installer.
+- **macOS:** Extract the platform ZIP and move `Lokal Rust.app` to `/Applications`. The preview is ad-hoc signed and not notarized.
+- **Linux:** Extract the platform tarball and run `./lokal-rust`. The preview currently ships as a portable archive, not a system package.
+
 ## Release & Electron Transition Strategy
 
 1. **Phase 1 — Side-by-Side Preview (`Lokal Rust 1.1.0` on tag `rust`):**
    - Published on GitHub Releases under the rolling tag `rust` (`prerelease: true`, `make_latest: false`) alongside the stable Electron release (`Desktop — 22.0.0`, tag `desktop`).
+   - Includes a per-user Windows NSIS installer and portable ZIP; the macOS app bundle and Linux tarball remain portable archives.
    - Contains **no** `latest*.yml` updater manifests, so existing Electron installs and `electron-updater` stay 100% untouched while testers try `Lokal Rust 1.1.0` with their existing `lokal.db` and submit feedback.
    - `scripts/desktop_releases.py` explicitly preserves the `rust` tag and release during Electron release cleanup.
    - Trigger publication anytime via `.github/workflows/rust-alpha.yml` (`workflow_dispatch` with `publish_release: true`, or pushing a `rust-v*` tag such as `rust-v1.1.0`).
