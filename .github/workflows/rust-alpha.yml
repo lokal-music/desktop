@@ -1,0 +1,96 @@
+name: Lokal Rust GPUI Alpha
+
+on:
+  push:
+    branches:
+      - feat/rust-gpui-alpha
+    paths:
+      - 'native/**'
+      - '.github/workflows/rust-alpha.yml'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-core:
+    name: Test lokal-core (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux audio & GPU dev headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev \
+            libvulkan-dev libgtk-3-dev libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native -> target
+      - name: Run unit and integration tests
+        working-directory: native
+        run: cargo test --workspace
+
+  build-alpha:
+    name: Build Alpha (${{ matrix.label }})
+    needs: test-core
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            os: windows-latest
+            artifact: lokal-rust-alpha-windows-x64
+            bin: lokal.exe
+            archive: zip
+          - label: macOS arm64
+            os: macos-14
+            artifact: lokal-rust-alpha-macos-arm64
+            bin: lokal
+            archive: tar.gz
+          - label: Linux x64
+            os: ubuntu-24.04
+            artifact: lokal-rust-alpha-linux-x64
+            bin: lokal
+            archive: tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev \
+            libvulkan-dev libgtk-3-dev libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native -> target
+      - name: Build release binary
+        working-directory: native
+        run: cargo build --release --bin lokal
+      - name: Package Windows artifact
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-alpha | Out-Null
+          Copy-Item "native/target/release/${{ matrix.bin }}" "dist-alpha/${{ matrix.bin }}"
+          Copy-Item "native/README.md" "dist-alpha/README.md"
+          Compress-Archive -Path "dist-alpha/*" -DestinationPath "${{ matrix.artifact }}.zip"
+      - name: Package Unix artifact
+        if: matrix.archive == 'tar.gz'
+        run: |
+          mkdir -p dist-alpha
+          cp "native/target/release/${{ matrix.bin }}" "dist-alpha/${{ matrix.bin }}"
+          cp "native/README.md" "dist-alpha/README.md"
+          tar -czf "${{ matrix.artifact }}.tar.gz" -C dist-alpha .
+      - name: Upload Alpha Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.${{ matrix.archive }}
+          retention-days: 30

@@ -1,0 +1,22 @@
+[package]
+name = "lokal-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lokal"
+path = "src/main.rs"
+
+[dependencies]
+lokal-core = { path = "../lokal-core" }
+anyhow.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+image.workspace = true
+rfd.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true

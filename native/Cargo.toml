@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/lokal-core",
+    "crates/lokal-ui",
+]
+
+[workspace.package]
+version = "2.0.0-alpha.1"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+anyhow = "1.0"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+parking_lot = "0.13"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "7.0"
+uuid = { version = "1.29", features = ["v4"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+fast_image_resize = { version = "6.2", features = ["image"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+symphonia = { version = "0.6", features = ["all"] }
+cpal = "0.18"
+ringbuf = "0.6"
+rustfft = "6.4"
+lofty = "0.26"
+jwalk = "0.9"
+rayon = "1.12"
+ureq = { version = "3.6", default-features = false, features = ["rustls", "json"] }
+souvlaki = "0.9"
+rfd = "0.18"
+sysinfo = "0.40"
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

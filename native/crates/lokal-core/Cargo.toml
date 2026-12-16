@@ -1,0 +1,29 @@
+[package]
+name = "lokal-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+uuid.workspace = true
+image.workspace = true
+fast_image_resize.workspace = true
+rusqlite.workspace = true
+symphonia.workspace = true
+cpal.workspace = true
+ringbuf.workspace = true
+rustfft.workspace = true
+lofty.workspace = true
+jwalk.workspace = true
+rayon.workspace = true
+ureq.workspace = true
+souvlaki.workspace = true
+sysinfo.workspace = true
