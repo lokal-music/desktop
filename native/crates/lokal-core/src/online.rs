@@ -108,9 +108,21 @@ pub enum DownloadStatus {
     Failed(String),
 }
 
+fn hidden_command(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// Detect whether `yt-dlp` is installed on PATH.
 pub fn ytdlp_available() -> bool {
-    Command::new("yt-dlp")
+    hidden_command("yt-dlp")
         .arg("--version")
         .output()
         .map(|o| o.status.success())
@@ -247,7 +259,7 @@ struct YtDlpFlatEntry {
 
 pub fn search_ytdlp(query: &str, prefix: &str, source_label: &str) -> Result<Vec<OnlineTrack>> {
     let search_expr = format!("{prefix}10:{query}");
-    let out = Command::new("yt-dlp")
+    let out = hidden_command("yt-dlp")
         .args([
             "--flat-playlist",
             "--dump-json",
@@ -377,7 +389,7 @@ pub fn resolve_stream_url(track: &OnlineTrack) -> Result<(String, Option<String>
             Ok((stream_url, data.format))
         }
         OnlineTrackKind::YtDlp { webpage_url } => {
-            let out = Command::new("yt-dlp")
+            let out = hidden_command("yt-dlp")
                 .args([
                     "-g",
                     "-f",
@@ -464,7 +476,7 @@ pub fn download_url_ytdlp(url: &str, dest_dir: &Path, format: DownloadFormat) ->
     }
     args.push(url.trim().to_string());
 
-    let out = Command::new("yt-dlp")
+    let out = hidden_command("yt-dlp")
         .args(&args)
         .output()
         .context("yt-dlp is not installed on PATH")?;
