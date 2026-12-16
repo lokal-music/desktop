@@ -174,7 +174,8 @@ def cleanup(github, dry_run=False):
     stable = next(r for r in releases if r['tag_name'] == 'desktop' and not r['draft'])
     verify(stable, identity(stable)[0])
     # Drafts are intentional review results, and must keep their source tags.
-    keep = {'desktop', 'nightly'} | {r['tag_name'] for r in releases if r['draft']}
+    # The side-by-side 'rust' channel lives alongside Electron until cutover.
+    keep = {'desktop', 'nightly', 'rust'} | {r['tag_name'] for r in releases if r['draft']}
     obsolete = [r for r in releases if r['tag_name'] not in keep and MANAGED.fullmatch(r['tag_name'])]
     tags = [r['ref'] for r in github.api('git/matching-refs/tags/')
             if r['ref'].removeprefix('refs/tags/') not in keep and MANAGED.fullmatch(r['ref'].removeprefix('refs/tags/'))]

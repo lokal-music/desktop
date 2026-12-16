@@ -46,7 +46,7 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Lokal — Native Rust Alpha".into()),
+                    title: Some(format!("Lokal Rust {}", env!("CARGO_PKG_VERSION")).into()),
                     appears_transparent: false,
                     traffic_light_position: None,
                 }),

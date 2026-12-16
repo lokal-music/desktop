@@ -1,23 +1,80 @@
-name: Lokal Rust GPUI Alpha
+name: Lokal Rust Release & CI
 
 on:
   push:
     branches:
       - feat/rust-gpui-alpha
-    paths:
-      - 'native/**'
-      - '.github/workflows/rust-alpha.yml'
+    tags:
+      - 'rust-v*'
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version override (defaults to native/Cargo.toml workspace version)'
+        required: false
+        default: ''
+      publish_release:
+        description: 'Create/update the side-by-side Lokal Rust GitHub Release (tag: rust, never overwrites Electron desktop)'
+        type: boolean
+        default: false
+      draft:
+        description: 'Leave the side-by-side GitHub Release as a draft for review'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  meta:
+    name: Resolve Lokal Rust version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      should_publish: ${{ steps.ver.outputs.should_publish }}
+      is_draft: ${{ steps.ver.outputs.is_draft }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Resolve version and publication mode
+        id: ver
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          CARGO_VER=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)"/\1/p' native/Cargo.toml | head -1)
+          if [ -n "$INPUT_VERSION" ]; then
+            VER="${INPUT_VERSION#v}"
+            VER="${VER#rust-v}"
+          elif [ "$GITHUB_REF_TYPE" = "tag" ] && [[ "$GITHUB_REF_NAME" == rust-v* ]]; then
+            VER="${GITHUB_REF_NAME#rust-v}"
+          else
+            VER="${CARGO_VER:-1.0.0}"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+          if [ "$INPUT_PUBLISH" = "true" ] || { [ "$GITHUB_REF_TYPE" = "tag" ] && [[ "$GITHUB_REF_NAME" == rust-v* ]]; }; then
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ "$INPUT_DRAFT" = "true" ]; then
+            echo "is_draft=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_draft=false" >> "$GITHUB_OUTPUT"
+          fi
+
   test-core:
     name: Test lokal-core (Linux)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install Linux audio & GPU dev headers
         run: |
           sudo apt-get update -qq
@@ -34,30 +91,35 @@ jobs:
         run: cargo test --workspace
 
   build-alpha:
-    name: Build Alpha (${{ matrix.label }})
-    needs: test-core
+    name: Build Lokal Rust (${{ matrix.label }})
+    needs: [meta, test-core]
     strategy:
       fail-fast: false
       matrix:
         include:
           - label: Windows x64
             os: windows-latest
-            artifact: lokal-rust-alpha-windows-x64
+            platform_id: windows-x64
             bin: lokal.exe
-            archive: zip
+            package_kind: win-zip
           - label: macOS arm64
             os: macos-latest
-            artifact: lokal-rust-alpha-macos-arm64
+            platform_id: macos-arm64
             bin: lokal
-            archive: tar.gz
+            package_kind: mac-app-zip
+          - label: macOS Intel x64
+            os: macos-15-intel
+            platform_id: macos-x64
+            bin: lokal
+            package_kind: mac-app-zip
           - label: Linux x64
             os: ubuntu-24.04
-            artifact: lokal-rust-alpha-linux-x64
+            platform_id: linux-x64
             bin: lokal
-            archive: tar.gz
+            package_kind: linux-tar
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -73,24 +135,155 @@ jobs:
       - name: Build release binary
         working-directory: native
         run: cargo build --release --bin lokal
-      - name: Package Windows artifact
-        if: matrix.archive == 'zip'
+
+      - name: Package Windows ZIP
+        if: matrix.package_kind == 'win-zip'
         shell: pwsh
+        env:
+          VER: ${{ needs.meta.outputs.version }}
         run: |
-          New-Item -ItemType Directory -Force -Path dist-alpha | Out-Null
-          Copy-Item "native/target/release/${{ matrix.bin }}" "dist-alpha/${{ matrix.bin }}"
-          Copy-Item "native/README.md" "dist-alpha/README.md"
-          Compress-Archive -Path "dist-alpha/*" -DestinationPath "${{ matrix.artifact }}.zip"
-      - name: Package Unix artifact
-        if: matrix.archive == 'tar.gz'
+          New-Item -ItemType Directory -Force -Path dist-pkg | Out-Null
+          New-Item -ItemType Directory -Force -Path dist-out | Out-Null
+          Copy-Item "native/target/release/${{ matrix.bin }}" "dist-pkg/Lokal-Rust.exe"
+          Copy-Item "native/README.md" "dist-pkg/README.md"
+          Compress-Archive -Path "dist-pkg/*" -DestinationPath "dist-out/Lokal-Rust-$env:VER-${{ matrix.platform_id }}.zip"
+
+      - name: Package macOS App Bundle ZIP
+        if: matrix.package_kind == 'mac-app-zip'
+        shell: bash
+        env:
+          VER: ${{ needs.meta.outputs.version }}
         run: |
-          mkdir -p dist-alpha
-          cp "native/target/release/${{ matrix.bin }}" "dist-alpha/${{ matrix.bin }}"
-          cp "native/README.md" "dist-alpha/README.md"
-          tar -czf "${{ matrix.artifact }}.tar.gz" -C dist-alpha .
-      - name: Upload Alpha Artifact
-        uses: actions/upload-artifact@v4
+          mkdir -p "dist-pkg/Lokal Rust.app/Contents/MacOS" "dist-pkg/Lokal Rust.app/Contents/Resources" dist-out
+          cp "native/target/release/${{ matrix.bin }}" "dist-pkg/Lokal Rust.app/Contents/MacOS/lokal"
+          chmod +x "dist-pkg/Lokal Rust.app/Contents/MacOS/lokal"
+          cat > "dist-pkg/Lokal Rust.app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Lokal Rust</string>
+            <key>CFBundleDisplayName</key><string>Lokal Rust</string>
+            <key>CFBundleIdentifier</key><string>com.lokal.music.rust</string>
+            <key>CFBundleVersion</key><string>${VER}</string>
+            <key>CFBundleShortVersionString</key><string>${VER}</string>
+            <key>CFBundleExecutable</key><string>lokal</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          codesign --force --deep --sign - "dist-pkg/Lokal Rust.app"
+          cp native/README.md dist-pkg/README.md
+          (cd dist-pkg && ditto -c -k --sequesterRsrc "Lokal Rust.app" "../dist-out/Lokal-Rust-${VER}-${{ matrix.platform_id }}.zip")
+
+      - name: Package Linux tar.gz
+        if: matrix.package_kind == 'linux-tar'
+        shell: bash
+        env:
+          VER: ${{ needs.meta.outputs.version }}
+        run: |
+          mkdir -p dist-pkg dist-out
+          cp "native/target/release/${{ matrix.bin }}" "dist-pkg/lokal-rust"
+          chmod +x "dist-pkg/lokal-rust"
+          cp native/README.md dist-pkg/README.md
+          tar -czf "dist-out/Lokal-Rust-${VER}-${{ matrix.platform_id }}.tar.gz" -C dist-pkg .
+
+      - name: Upload Platform Artifact
+        uses: actions/upload-artifact@v6
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}.${{ matrix.archive }}
+          name: lokal-rust-${{ matrix.platform_id }}
+          path: dist-out/*
           retention-days: 30
+
+  publish-rust-release:
+    name: Publish Side-by-Side Lokal Rust Release
+    needs: [meta, build-alpha]
+    if: ${{ !cancelled() && needs.build-alpha.result == 'success' && needs.meta.outputs.should_publish == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VER: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Download built platform packages
+        uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+          pattern: lokal-rust-*
+          merge-multiple: true
+
+      - name: Verify no Electron updater manifests are present
+        shell: bash
+        run: |
+          # Safety guard: the side-by-side 'rust' release MUST NEVER contain
+          # latest*.yml files or touch Electron's 'desktop' rolling release.
+          if ls artifacts/latest*.yml >/dev/null 2>&1; then
+            echo "::error::Unexpected Electron updater manifest found in Rust release artifacts"
+            exit 1
+          fi
+          ls -lh artifacts/
+
+      - name: Generate SHA-256 checksums
+        id: checksums
+        shell: bash
+        run: |
+          echo "HASHES<<EOF" >> "$GITHUB_OUTPUT"
+          for f in artifacts/*; do
+            if [ -f "$f" ]; then
+              HASH=$(sha256sum "$f" | awk '{print toupper($1)}')
+              NAME=$(basename "$f")
+              echo "> **$NAME**: \`[$HASH]\`" >> "$GITHUB_OUTPUT"
+            fi
+          done
+          echo "EOF" >> "$GITHUB_OUTPUT"
+
+      - name: Move rolling 'rust' tag to this commit
+        shell: bash
+        run: |
+          git tag -f rust "$GITHUB_SHA"
+          git push -f origin refs/tags/rust
+
+      - name: Create or update side-by-side Lokal Rust release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: rust
+          name: Lokal Rust ${{ env.VER }}
+          draft: ${{ needs.meta.outputs.is_draft == 'true' }}
+          prerelease: true
+          make_latest: false
+          files: |
+            artifacts/*
+          body: |
+            ## Lokal Rust ${{ env.VER }} — Native GPUI Preview
+
+            This is the **native Rust + GPUI** rebuild of Lokal Desktop, published **side-by-side** alongside the stable Electron release (`Desktop — 22.0.0`) so you can test it safely and share feedback.
+
+            - **Does not overwrite Electron Lokal:** Uses its own rolling tag (`rust`) with `make_latest: false` and no Electron updater manifests — your existing Electron install and auto-updater remain untouched.
+            - **Zero-migration library:** Reads and writes your existing Lokal SQLite database (`lokal.db`) directly — your library, playlists, likes, and listening history show up immediately.
+            - **Future transition:** Once community testing and feature parity are signed off, a future Electron release update will seamlessly migrate existing installs to the native Rust engine.
+
+            ### Highlights
+            - **Zero Chromium / Zero Electron** — native GPU-accelerated GPUI renderer, cold boot in ~10 ms, ~25 MiB idle RAM.
+            - **Native Rust Audio Engine** — Symphonia + CPAL + lock-free ring buffer, 10-band biquad EQ, 32-band Hann FFT spectrum, playback speed, crossfade, ReplayGain, and honest bit-perfect / DSP path reporting.
+            - **Full Local + Optional Online Suite** — instant 50k+ track search, Smart Playlists & M3U8 export, pure-Rust Spectral Audit (fake-FLAC detector), inline Tag Editor, multi-provider synced lyrics (BetterLyrics TTML / LyricsPlus / LRCLIB), Internet Radio, Listening Recap, Online Addons + `yt-dlp` downloader, opt-in Phone Remote PWA, UPnP/DLNA casting, opt-in Discord RPC, and 4-mode GPU visualizers.
+
+            ### First-Launch Notes
+            - **Windows:** Extract `Lokal-Rust-${{ env.VER }}-windows-x64.zip` and run `Lokal-Rust.exe`.
+            - **macOS:** Extract the ZIP for Apple Silicon (`macos-arm64`) or Intel (`macos-x64`). This preview is ad-hoc signed (not notarized); on first open, right-click `Lokal Rust.app` → **Open**, or run `xattr -dr com.apple.quarantine "Lokal Rust.app"`.
+            - **Linux:** Extract `Lokal-Rust-${{ env.VER }}-linux-x64.tar.gz` and run `./lokal-rust`.
+
+            ### Feedback
+            Found a bug, audio quirk, or missing workflow vs. Electron Lokal? Open an issue at https://github.com/lokal-music/desktop/issues and mention **Lokal Rust ${{ env.VER }}**.
+
+            ---
+
+            ### Binary Checksums (SHA-256)
+
+            ${{ steps.checksums.outputs.HASHES }}
+
+            <!-- lokal-rust version:${{ env.VER }} source:${{ github.sha }} -->

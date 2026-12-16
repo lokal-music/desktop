@@ -272,7 +272,7 @@ fn render_top_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                         .text_size(px(9.5))
                         .font_weight(FontWeight::BOLD)
                         .text_color(p.accent)
-                        .child("RUST v2"),
+                        .child(format!("RUST {}", env!("CARGO_PKG_VERSION"))),
                 )
                 .child(
                     div()

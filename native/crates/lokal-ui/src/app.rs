@@ -1835,7 +1835,7 @@ impl LokalApp {
                 return;
             }
         }
-        let demo_lrc = "[ti:Afterglow Engine Demo]\n[ar:Lokal Native Rust]\n[00:00.50]<00:00.50>Welcome <00:01.20>to <00:01.60>Lokal <00:02.20>Rust <00:02.90>v2\n[00:04.50]<00:04.50>Native <00:05.10>Symphonia <00:05.90>decoding <00:06.70>at <00:07.10>24-bit / 48 kHz\n[00:08.50]<00:08.50>GPU-accelerated <00:09.60>GPUI <00:10.30>interface <00:11.00>with <00:11.40>zero <00:11.90>Chromium\n[00:13.00]<00:13.00>Try <00:13.50>the <00:13.90>10-band <00:14.60>EQ, <00:15.20>Spectral <00:15.80>Audit, <00:16.40>Radio, <00:17.00>and <00:17.40>Recap\n[00:18.00]<00:18.00>Press <00:18.60>F <00:19.00>Player, <00:19.80>L <00:20.20>Lyrics, <00:21.00>or <00:21.40>V <00:21.90>Visualizer\n";
+        let demo_lrc = "[ti:Afterglow Engine Demo]\n[ar:Lokal Native Rust]\n[00:00.50]<00:00.50>Welcome <00:01.20>to <00:01.60>Lokal <00:02.20>Rust <00:02.90>1.0\n[00:04.50]<00:04.50>Native <00:05.10>Symphonia <00:05.90>decoding <00:06.70>at <00:07.10>24-bit / 48 kHz\n[00:08.50]<00:08.50>GPU-accelerated <00:09.60>GPUI <00:10.30>interface <00:11.00>with <00:11.40>zero <00:11.90>Chromium\n[00:13.00]<00:13.00>Try <00:13.50>the <00:13.90>10-band <00:14.60>EQ, <00:15.20>Spectral <00:15.80>Audit, <00:16.40>Radio, <00:17.00>and <00:17.40>Recap\n[00:18.00]<00:18.00>Press <00:18.60>F <00:19.00>Player, <00:19.80>L <00:20.20>Lyrics, <00:21.00>or <00:21.40>V <00:21.90>Visualizer\n";
         let _ = std::fs::write(&lrc_path, demo_lrc);
 
         if !self.music_folders.contains(&demo_dir) {

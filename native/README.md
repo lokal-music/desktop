@@ -1,4 +1,4 @@
-# Lokal v2 — Native Rust + GPUI Alpha
+# Lokal Rust 1.0.0 — Native Rust + GPUI Desktop
 
 Native Rust rewrite of Lokal Desktop built on a **zero-UI shared audio & library core (`lokal-core`)** and a **GPU-accelerated GPUI 0.3 interface (`lokal-ui`)** — zero Electron, zero Chromium, zero Node.js runtime overhead.
 
@@ -47,3 +47,15 @@ sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev \
   libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev libvulkan-dev \
   libgtk-3-dev libdbus-1-dev
 ```
+
+## Release & Electron Transition Strategy
+
+1. **Phase 1 — Side-by-Side Preview (`Lokal Rust 1.0.0` on tag `rust`):**
+   - Published on GitHub Releases under the rolling tag `rust` (`prerelease: true`, `make_latest: false`) alongside the stable Electron release (`Desktop — 22.0.0`, tag `desktop`).
+   - Contains **no** `latest*.yml` updater manifests, so existing Electron installs and `electron-updater` stay 100% untouched while testers try `Lokal Rust 1.0.0` with their existing `lokal.db` and submit feedback.
+   - `scripts/desktop_releases.py` explicitly preserves the `rust` tag and release during Electron release cleanup.
+   - Trigger publication anytime via `.github/workflows/rust-alpha.yml` (`workflow_dispatch` with `publish_release: true`, or pushing a `rust-v*` tag such as `rust-v1.0.0`).
+2. **Phase 2 — Seamless Electron → Rust Cutover (Future `desktop` release):**
+   - Once community testing and parity sign-off are complete, package the native Rust binary into the standard platform installers (`.exe` NSIS, `.dmg` + `-mac.zip`, `.AppImage` + `.deb`) with matching `latest*.yml` manifests at a version newer than Electron (`23.0.0+`) on the `desktop` rolling tag.
+   - Existing Electron installations automatically download and replace Electron with the native Rust app through the built-in updater, preserving `lokal.db` without migration.
+

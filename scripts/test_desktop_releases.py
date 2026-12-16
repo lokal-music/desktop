@@ -141,18 +141,20 @@ class DesktopReleaseTests(unittest.TestCase):
 
     def test_cleanup_preserves_channels_and_review_drafts(self):
         github = FakeGitHub(package(1, '14.3.1', 'desktop'), package(2, '14.3.0'),
-                            package(3, '14.3.2', draft=True), package(4, '14.3.2-nightly.1', 'nightly'))
+                            package(3, '14.3.2', draft=True), package(4, '14.3.2-nightly.1', 'nightly'),
+                            package(5, '1.0.0', 'rust'))
         github.tags['v1.3'] = SHA
         github.tags['custom-reference'] = SHA
         with patch.object(releases.time, 'sleep'), patch.object(releases.subprocess, 'run') as push:
             releases.cleanup(github)
-        self.assertEqual(set(github.items), {1, 3, 4})
+        self.assertEqual(set(github.items), {1, 3, 4, 5})
         refs = push.call_args.args[0]
         self.assertIn('refs/tags/v1.3', refs)
         self.assertIn('refs/tags/v14.3.0', refs)
         self.assertNotIn('refs/tags/v14.3.2', refs)
         self.assertNotIn('refs/tags/desktop', refs)
         self.assertNotIn('refs/tags/nightly', refs)
+        self.assertNotIn('refs/tags/rust', refs)
         self.assertNotIn('refs/tags/custom-reference', refs)
 
     def test_cleanup_requires_a_complete_canonical_release(self):
