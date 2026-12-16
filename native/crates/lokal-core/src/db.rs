@@ -629,6 +629,46 @@ impl LokalDb {
         )?;
         Ok(())
     }
+
+    pub fn clear_lyrics_cache(&self) -> Result<usize> {
+        let deleted = self.conn.execute("DELETE FROM lyrics_cache", [])?;
+        Ok(deleted)
+    }
+
+    pub fn get_cached_lyrics_count(&self) -> usize {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM lyrics_cache", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0)
+            .max(0) as usize
+    }
+
+    pub fn delete_track(&self, track_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM playlist_tracks WHERE track_id = ?1",
+            params![track_id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM lyrics_cache WHERE track_id = ?1",
+            params![track_id],
+        )?;
+        self.conn.execute("DELETE FROM tracks WHERE id = ?1", params![track_id])?;
+        Ok(())
+    }
+
+    pub fn export_play_history_json(&self) -> Result<String> {
+        let history = self.load_play_history()?;
+        let rows: Vec<serde_json::Value> = history
+            .into_iter()
+            .map(|h| {
+                serde_json::json!({
+                    "track_id": h.track_id,
+                    "seconds_played": h.seconds_played,
+                    "played_at": h.played_at,
+                })
+            })
+            .collect();
+        Ok(serde_json::to_string_pretty(&rows)?)
+    }
 }
 
 #[allow(dead_code)]

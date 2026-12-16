@@ -3,7 +3,7 @@ use crate::theme::{ThemePalette, rgb_with_alpha};
 use crate::widgets::{artwork_box, pill_button};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, px, rgb, rgba,
 };
 use lokal_core::dsp::SPECTRUM_BANDS;
@@ -11,7 +11,7 @@ use lokal_core::model::{RgbColor, format_duration};
 use lokal_core::online::{DownloadFormat, DownloadStatus, OnlineSource};
 
 pub fn render_online(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<LokalApp>) -> AnyElement {
-    let p = app.theme.palette();
+    let p = app.palette();
     let search_focused = app.input_target == TextInputTarget::OnlineSearch;
     let link_focused = app.input_target == TextInputTarget::PasteLink;
 
@@ -173,14 +173,17 @@ pub fn render_online(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<
         );
     }
 
-    // Download Queue list
+    // Download Queue list (with Retry & Remove per job)
     let mut dl_col = div().flex().flex_col().gap(px(6.0));
     for (idx, job) in app.downloads.iter().enumerate() {
+        let is_failed = matches!(job.status, DownloadStatus::Failed(_));
         let (badge_txt, badge_col) = match &job.status {
             DownloadStatus::Downloading => ("DOWNLOADING…".into(), p.accent),
             DownloadStatus::Completed(_) => ("SAVED TO LIBRARY".into(), p.green),
             DownloadStatus::Failed(e) => (format!("FAILED: {e}"), p.red),
         };
+        let jid_retry = job.id.clone();
+        let jid_rm = job.id.clone();
         dl_col = dl_col.child(
             div()
                 .id(("dl-job", idx))
@@ -218,10 +221,51 @@ pub fn render_online(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<
                 )
                 .child(
                     div()
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(badge_col)
-                        .child(badge_txt),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(badge_col)
+                                .child(badge_txt),
+                        )
+                        .when(is_failed, |d| {
+                            d.child(
+                                div()
+                                    .id(("dl-retry", idx))
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(6.0))
+                                    .bg(p.accent)
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(p.accent_fg)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.retry_download(&jid_retry, cx);
+                                    }))
+                                    .child("↻ Retry"),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id(("dl-rm", idx))
+                                .px(px(6.0))
+                                .py(px(3.0))
+                                .rounded(px(6.0))
+                                .bg(p.surface3)
+                                .text_size(px(10.5))
+                                .text_color(p.muted)
+                                .hover(move |s| s.text_color(p.red))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_download(&jid_rm, cx);
+                                }))
+                                .child("✕"),
+                        ),
                 ),
         );
     }
@@ -327,10 +371,15 @@ pub fn render_online(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<
                                 .flex()
                                 .items_center()
                                 .cursor_text()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.input_target = TextInputTarget::OnlineSearch;
-                                    cx.notify();
-                                }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.input_target = TextInputTarget::OnlineSearch;
+                                        this.text_selected_all = false;
+                                        cx.notify();
+                                    }),
+                                )
                                 .child(
                                     div()
                                         .text_size(px(12.5))
@@ -399,10 +448,15 @@ pub fn render_online(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<
                                 .flex()
                                 .items_center()
                                 .cursor_text()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.input_target = TextInputTarget::PasteLink;
-                                    cx.notify();
-                                }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.input_target = TextInputTarget::PasteLink;
+                                        this.text_selected_all = false;
+                                        cx.notify();
+                                    }),
+                                )
                                 .child(
                                     div()
                                         .text_size(px(12.0))
@@ -475,10 +529,29 @@ pub fn render_online(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<
                     .gap(px(10.0))
                     .child(
                         div()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(p.muted)
-                            .child(format!("DOWNLOADS ({})", app.downloads.len())),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(p.muted)
+                                    .child(format!("DOWNLOADS ({})", app.downloads.len())),
+                            )
+                            .child(
+                                div()
+                                    .id("clear-completed-dl")
+                                    .text_size(px(11.0))
+                                    .text_color(p.muted)
+                                    .hover(move |s| s.text_color(p.accent))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.clear_completed_downloads(cx);
+                                    }))
+                                    .child("Clear Completed"),
+                            ),
                     )
                     .child(dl_col),
             )
@@ -491,13 +564,70 @@ pub fn render_cast_remote(
     _window: &mut Window,
     cx: &mut Context<LokalApp>,
 ) -> AnyElement {
-    let p = app.theme.palette();
+    let p = app.palette();
     let remote_on = app.remote_server.is_some();
     let remote_url = app
         .remote_server
         .as_ref()
         .map(|s| s.base_url())
         .unwrap_or_else(|| "Server stopped".into());
+    let copy_url = remote_url.clone();
+    let connected = app
+        .remote_server
+        .as_ref()
+        .map(|s| s.connected_devices())
+        .unwrap_or_default();
+
+    let mut conn_col = div().flex().flex_col().gap(px(6.0));
+    if connected.is_empty() {
+        conn_col = conn_col.child(
+            div()
+                .text_size(px(12.0))
+                .text_color(p.muted)
+                .child("Open the URL above on your phone browser or Lokal Mobile (auto-discovered via UDP :47832)."),
+        );
+    } else {
+        for dev in &connected {
+            conn_col = conn_col.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(p.surface2)
+                    .border_1()
+                    .border_color(p.border)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child(format!("📱 {}", dev.name)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(p.muted)
+                                    .child(dev.platform.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.green)
+                            .child("● Connected"),
+                    ),
+            );
+        }
+    }
 
     let mut cast_col = div().flex().flex_col().gap(px(8.0));
     if app.cast_devices.is_empty() {
@@ -619,16 +749,16 @@ pub fn render_cast_remote(
                         .text_size(px(26.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(p.text)
-                        .child("Phone Remote & LAN Cast"),
+                        .child("Lokal Link v2 · Remote & Handoff"),
                 )
                 .child(
                     div()
                         .text_size(px(13.0))
                         .text_color(p.muted)
-                        .child("Pure-Rust embedded Phone Remote PWA + SSDP UPnP/DLNA casting"),
+                        .child("Real-time 60fps SSE Phone Remote PWA, 1-tap Handoff, UDP LAN Discovery (:47832), and UPnP/DLNA Cast"),
                 ),
         )
-        // Phone Remote Server Card
+        // Lokal Link v2 Server Card
         .child(
             div()
                 .p(px(20.0))
@@ -655,13 +785,16 @@ pub fn render_cast_remote(
                                         .text_size(px(13.0))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(p.text)
-                                        .child("PHONE REMOTE WEB SERVER"),
+                                        .child(format!(
+                                            "LOKAL LINK v2 SERVER · {}",
+                                            app.settings.remote_device_name
+                                        )),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(12.0))
                                         .text_color(p.muted)
-                                        .child("Control playback, seek, volume, and browse your library from any phone on the same Wi-Fi."),
+                                        .child("Control playback, synced lyrics, queue, audio outputs, and hand off audio seamlessly to your phone."),
                                 ),
                         )
                         .child(
@@ -679,9 +812,9 @@ pub fn render_cast_remote(
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_server(cx)))
                                 .child(if remote_on {
-                                    "● Remote Server: ON"
+                                    "● Lokal Link: ON"
                                 } else {
-                                    "○ Start Remote Server"
+                                    "○ Start Lokal Link"
                                 }),
                         ),
                 )
@@ -697,6 +830,7 @@ pub fn render_cast_remote(
                         .flex_row()
                         .items_center()
                         .justify_between()
+                        .gap(px(10.0))
                         .child(
                             div()
                                 .text_size(px(13.5))
@@ -706,10 +840,57 @@ pub fn render_cast_remote(
                         )
                         .child(
                             div()
-                                .text_size(px(11.5))
-                                .text_color(p.muted)
-                                .child("Open in mobile browser"),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .when(remote_on, |d| {
+                                    d.child(
+                                        div()
+                                            .id("cast-copy-url")
+                                            .px(px(10.0))
+                                            .py(px(4.0))
+                                            .rounded(px(7.0))
+                                            .bg(p.surface3)
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(p.text)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.copy_to_clipboard(
+                                                    copy_url.clone(),
+                                                    "Copied Lokal Link URL to clipboard",
+                                                    cx,
+                                                );
+                                            }))
+                                            .child("Copy URL"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(p.muted)
+                                        .child(if app.settings.remote_require_pin {
+                                            format!("PIN: {}", app.settings.remote_pin)
+                                        } else {
+                                            "Open LAN".into()
+                                        }),
+                                ),
                         ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.muted2)
+                                .child(format!("CONNECTED DEVICES ({})", connected.len())),
+                        )
+                        .child(conn_col),
                 ),
         )
         // UPnP / DLNA Cast Card

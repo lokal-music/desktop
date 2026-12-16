@@ -368,4 +368,203 @@ mod tests {
         assert_eq!(dev.name, "Living Room WiiM");
         assert_eq!(dev.control_url, "http://192.168.1.42:49152/upnp/control/rendertransport1");
     }
+
+    #[test]
+    fn lokal_link_v2_endpoints_pin_and_handoff() {
+        let cfg = remote_server::RemoteConfig {
+            device_id: "test-desk-1".into(),
+            device_name: "Studio Mac".into(),
+            version: "1.1.0".into(),
+            require_pin: true,
+            pin: "482910".into(),
+        };
+        let mut srv =
+            remote_server::RemoteServer::start_with_config(0, cfg).expect("start link v2 server");
+        srv.update_state(remote_server::RemoteStateSnapshot {
+            playing: true,
+            title: "Midnight Signal".into(),
+            artist: "Neon Harbor".into(),
+            album: "Afterglow".into(),
+            quality: "HI-RES".into(),
+            position_secs: 42.5,
+            duration_secs: 210.0,
+            volume: 1.25,
+            playback_speed: 1.0,
+            liked: true,
+            eq_enabled: true,
+            output_device: "USB DAC".into(),
+            track_id: Some("trk-1".into()),
+            queue_len: 2,
+            ..Default::default()
+        });
+        srv.update_queue(remote_server::RemoteQueueSnapshot {
+            current_index: Some(0),
+            items: vec![
+                remote_server::RemoteQueueItem {
+                    queue_index: 0,
+                    track_id: "trk-1".into(),
+                    title: "Midnight Signal".into(),
+                    artist: "Neon Harbor".into(),
+                    album: "Afterglow".into(),
+                    duration_secs: 210.0,
+                    quality: "HI-RES".into(),
+                    is_current: true,
+                },
+                remote_server::RemoteQueueItem {
+                    queue_index: 1,
+                    track_id: "trk-2".into(),
+                    title: "Chrome Rain".into(),
+                    artist: "Neon Harbor".into(),
+                    album: "Afterglow".into(),
+                    duration_secs: 185.0,
+                    quality: "LOSSLESS".into(),
+                    is_current: false,
+                },
+            ],
+        });
+        srv.update_lyrics(remote_server::RemoteLyricsSnapshot {
+            track_id: Some("trk-1".into()),
+            synced: true,
+            lines: vec![
+                remote_server::RemoteLyricLine {
+                    time_ms: Some(12000),
+                    text: "Hold on to the highway".into(),
+                },
+            ],
+        });
+        srv.update_devices_state(
+            vec![remote_server::RemoteOutputInfo {
+                name: "USB DAC".into(),
+                is_default: true,
+                is_active: true,
+            }],
+            vec![],
+        );
+
+        let port = srv.port();
+        let base = format!("http://127.0.0.1:{port}");
+
+        // /api/info is always public even when PIN is enabled
+        let info: serde_json::Value = ureq::get(&format!("{base}/api/info"))
+            .call()
+            .expect("GET /api/info ok")
+            .body_mut()
+            .read_json()
+            .unwrap();
+        assert_eq!(info["proto"], "lokal-link-v2");
+        assert_eq!(info["name"], "Studio Mac");
+        assert_eq!(info["pin_required"], true);
+
+        // Protected endpoint without PIN returns 401
+        let unauth = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .new_agent()
+            .get(&format!("{base}/api/state"))
+            .call()
+            .expect("GET /api/state without pin");
+        assert_eq!(unauth.status().as_u16(), 401);
+
+        // Register a connected device with PIN header
+        let reg: serde_json::Value = ureq::post(&format!("{base}/api/devices/register"))
+            .header("X-Lokal-Pin", "482910")
+            .send_json(serde_json::json!({
+                "device_id": "pixel-9",
+                "name": "Pixel 9 Pro",
+                "platform": "android"
+            }))
+            .expect("POST /api/devices/register ok")
+            .body_mut()
+            .read_json()
+            .unwrap();
+        assert_eq!(reg["ok"], true);
+        assert_eq!(reg["connected_count"], 1);
+
+        // /api/devices returns registered device + audio outputs
+        let devs: serde_json::Value = ureq::get(&format!("{base}/api/devices?pin=482910"))
+            .call()
+            .expect("GET /api/devices ok")
+            .body_mut()
+            .read_json()
+            .unwrap();
+        assert_eq!(devs["device_name"], "Studio Mac");
+        assert_eq!(devs["connected_devices"].as_array().unwrap().len(), 1);
+        assert_eq!(devs["audio_outputs"][0]["name"], "USB DAC");
+
+        // /api/queue and /api/lyrics
+        let q: serde_json::Value = ureq::get(&format!("{base}/api/queue"))
+            .header("X-Lokal-Pin", "482910")
+            .call()
+            .expect("GET /api/queue ok")
+            .body_mut()
+            .read_json()
+            .unwrap();
+        assert_eq!(q["current_index"], 0);
+        assert_eq!(q["items"].as_array().unwrap().len(), 2);
+
+        let lyr: serde_json::Value = ureq::get(&format!("{base}/api/lyrics"))
+            .header("X-Lokal-Pin", "482910")
+            .call()
+            .expect("GET /api/lyrics ok")
+            .body_mut()
+            .read_json()
+            .unwrap();
+        assert_eq!(lyr["synced"], true);
+        assert_eq!(lyr["lines"][0]["time_ms"], 12000);
+
+        // /api/handoff/pull returns full handoff snapshot and queues HandoffPull pause command
+        let pull: serde_json::Value = ureq::post(&format!("{base}/api/handoff/pull"))
+            .header("X-Lokal-Pin", "482910")
+            .send_empty()
+            .expect("POST /api/handoff/pull ok")
+            .body_mut()
+            .read_json()
+            .unwrap();
+        assert_eq!(pull["track_id"], "trk-1");
+        assert_eq!(pull["position_ms"], 42500);
+        assert_eq!(pull["was_playing"], true);
+        assert_eq!(pull["queue"].as_array().unwrap().len(), 2);
+
+        // /api/handoff/push sends HandoffPush back to desktop
+        let _ = ureq::post(&format!("{base}/api/handoff/push"))
+            .header("X-Lokal-Pin", "482910")
+            .send_json(serde_json::json!({
+                "track_id": "trk-1",
+                "position_ms": 61200,
+                "play": true
+            }))
+            .expect("POST /api/handoff/push ok");
+
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let cmds = srv.poll_commands();
+        assert!(cmds.iter().any(|c| matches!(c, remote_server::RemoteCommand::HandoffPull)));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            remote_server::RemoteCommand::HandoffPush { position_ms: 61200, play: true, .. }
+        )));
+        srv.stop();
+    }
+
+    #[test]
+    fn volume_booster_soft_limiter_and_queue_moves() {
+        // Transparent below knee (0.85)
+        assert!((dsp::soft_limit_sample(0.0)).abs() < 1e-6);
+        assert!((dsp::soft_limit_sample(0.5) - 0.5).abs() < 1e-6);
+        assert!((dsp::soft_limit_sample(-0.85) + 0.85).abs() < 1e-6);
+        // Smoothly bounded strictly inside (-1.0, 1.0) at 150% boost and beyond
+        let boosted_pos = dsp::soft_limit_sample(1.5);
+        let boosted_neg = dsp::soft_limit_sample(-2.2);
+        assert!(boosted_pos > 0.85 && boosted_pos < 1.0);
+        assert!(boosted_neg < -0.85 && boosted_neg > -1.0);
+
+        // Queue push_back, move_upcoming, remove_at
+        let mut q = PlayQueue::new();
+        q.set_queue(vec![10, 20, 30], 0);
+        q.push_back(40);
+        assert_eq!(q.upcoming(), vec![20, 30, 40]);
+        assert!(q.move_upcoming(2, 0));
+        assert_eq!(q.upcoming(), vec![40, 20, 30]);
+        assert!(q.remove_at(2)); // removes 20
+        assert_eq!(q.upcoming(), vec![40, 30]);
+    }
 }

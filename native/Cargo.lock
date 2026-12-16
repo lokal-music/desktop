@@ -2962,7 +2962,7 @@ dependencies = [
 
 [[package]]
 name = "lokal-core"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2991,7 +2991,7 @@ dependencies = [
 
 [[package]]
 name = "lokal-ui"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3002,8 +3002,10 @@ dependencies = [
  "lokal-core",
  "parking_lot 0.13.0",
  "rfd",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

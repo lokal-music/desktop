@@ -118,6 +118,21 @@ pub struct TenBandEq {
     states: [[BiquadState; 10]; 2],
 }
 
+/// Gentle C1-continuous `tanh` soft-clip limiter for Volume Booster (>100%) and heavy EQ boosts.
+/// Transparent (`y == x`) for `|x| <= 0.85`, smoothly saturating asymptotically toward `±0.999`.
+#[inline]
+pub fn soft_limit_sample(x: f32) -> f32 {
+    const KNEE: f32 = 0.85;
+    const CEIL: f32 = 0.999;
+    const HEADROOM: f32 = CEIL - KNEE;
+    let abs = x.abs();
+    if abs <= KNEE {
+        x
+    } else {
+        x.signum() * (KNEE + HEADROOM * ((abs - KNEE) / HEADROOM).tanh())
+    }
+}
+
 impl TenBandEq {
     pub fn new(sample_rate: u32) -> Self {
         let mut eq = Self {
@@ -171,8 +186,7 @@ impl TenBandEq {
                 r = self.states[1][band].process(r, c);
             }
         }
-        // Soft limiter to prevent digital clipping on heavy boosts
-        (l.clamp(-1.0, 1.0), r.clamp(-1.0, 1.0))
+        (soft_limit_sample(l), soft_limit_sample(r))
     }
 }
 

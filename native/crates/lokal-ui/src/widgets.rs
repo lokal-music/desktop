@@ -5,9 +5,39 @@ use gpui::{
 };
 use lokal_core::dsp::SPECTRUM_BANDS;
 use lokal_core::model::{QualityTier, RgbColor};
+use parking_lot::Mutex;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::OnceLock;
+
+static ART_EXISTS_CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+
+/// Caches `Path::exists()` checks in memory so 30fps playback & scrolling performs
+/// ZERO `stat()` syscalls per frame.
+pub fn cached_file_exists(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let cache = ART_EXISTS_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(512)));
+    let mut guard = cache.lock();
+    if let Some(&exists) = guard.get(path) {
+        return exists;
+    }
+    if guard.len() > 8192 {
+        guard.clear();
+    }
+    let exists = PathBuf::from(path).exists();
+    guard.insert(path.to_string(), exists);
+    exists
+}
+
+pub fn invalidate_artwork_cache() {
+    if let Some(cache) = ART_EXISTS_CACHE.get() {
+        cache.lock().clear();
+    }
+}
 
 pub fn quality_badge(tier: QualityTier, p: ThemePalette) -> AnyElement {
     let (bg, border, fg) = p.quality_colors(tier);
@@ -43,11 +73,10 @@ pub fn artwork_box(
         .bg(p.surface2);
 
     if let Some(path) = artwork_path {
-        let pb = PathBuf::from(path);
-        if pb.exists() {
+        if cached_file_exists(path) {
             return base
                 .child(
-                    img(pb)
+                    img(PathBuf::from(path))
                         .w(px(size_px))
                         .h(px(size_px))
                         .object_fit(ObjectFit::Cover),
@@ -94,8 +123,8 @@ pub fn mix_collage(
 ) -> AnyElement {
     let valid: Vec<PathBuf> = artworks
         .iter()
+        .filter(|path| cached_file_exists(path))
         .map(PathBuf::from)
-        .filter(|pb| pb.exists())
         .take(4)
         .collect();
 
@@ -242,7 +271,7 @@ pub fn spectrum_bars(
 }
 
 /// Helper element that records its last laid-out `Bounds<Pixels>` into an `Rc<Cell<...>>`
-/// so parent click handlers can map `event.position.x` cleanly to a `0.0..=1.0` ratio.
+/// so parent click/drag handlers can map `event.position.x` cleanly to a `0.0..=1.0` ratio.
 pub fn bounds_tracker(slot: Rc<Cell<Option<Bounds<Pixels>>>>) -> AnyElement {
     canvas(
         move |bounds, _, _| {

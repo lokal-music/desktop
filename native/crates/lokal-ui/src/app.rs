@@ -1,17 +1,19 @@
-use crate::theme::ThemeKind;
-use crate::widgets::{ratio_from_x, ratio_from_y_inverted};
+use crate::theme::{AccentOverride, ThemeKind, ThemePalette};
+use crate::widgets::{invalidate_artwork_cache, ratio_from_x, ratio_from_y_inverted};
 use gpui::{
-    Bounds, Context, FocusHandle, Image, ImageFormat, IntoElement, KeyDownEvent, Pixels, Render,
-    UniformListScrollHandle, Window,
+    Bounds, ClipboardItem, Context, FocusHandle, Image, ImageFormat, IntoElement, KeyDownEvent,
+    Pixels, Point, Render, ScrollHandle, UniformListScrollHandle, Window,
 };
 use lokal_core::artwork::ArtworkPipeline;
-use lokal_core::audio::{AudioDeviceInfo, AudioEngine, AudioSnapshot};
+use lokal_core::audio::{AudioDeviceInfo, AudioEngine, AudioSnapshot, read_replaygain_db};
 use lokal_core::cast::{CastDevice, cast_url_to_renderer, discover_upnp_renderers, stop_renderer};
 use lokal_core::db::{LokalDb, LokalPaths};
 use lokal_core::discord::DiscordRpc;
 use lokal_core::dsp::EqPreset;
 use lokal_core::library::{LibraryIndex, QualityFilter, SortOrder};
-use lokal_core::lyrics::{LyricsProvider, fetch_online_lyrics, load_local_lyrics, parse_lyrics};
+use lokal_core::lyrics::{
+    LyricsProvider, active_line_index, fetch_online_lyrics, load_local_lyrics, parse_lyrics,
+};
 use lokal_core::media_keys::{MediaCommand, OsMediaControls};
 use lokal_core::model::{LyricsDocument, PlaybackStatus, Playlist, RgbColor, Track};
 use lokal_core::online::{
@@ -23,21 +25,24 @@ use lokal_core::queue::PlayQueue;
 use lokal_core::radio::{RADIO_GENRES, fetch_stations};
 use lokal_core::recap::{PlayHistoryRow, RecapPeriod, RecapReport, build_recap};
 use lokal_core::remote_server::{
-    RemoteCommand, RemoteServer, RemoteStateSnapshot, RemoteTrackSummary,
+    RemoteAlbumSummary, RemoteArtistSummary, RemoteCommand, RemoteConfig, RemoteLyricLine,
+    RemoteLyricsSnapshot, RemoteOutputInfo, RemotePlaylistSummary, RemoteQueueItem,
+    RemoteQueueSnapshot, RemoteServer, RemoteStateSnapshot, RemoteTrackSummary, RemoteUpnpInfo,
 };
 use lokal_core::scanner::{ScanProgress, ScanResult, scan_folders};
 use lokal_core::scrobble::submit_listenbrainz;
-use lokal_core::settings::{AppSettings, RadioStation};
+use lokal_core::settings::{AppSettings, RadioStation, generate_pairing_pin};
 use lokal_core::spectral::analyze_file_spectrum;
 use lokal_core::tagger::{TagEdit, write_audio_tags};
 use lokal_core::telemetry::RuntimeTelemetry;
 use lokal_core::watcher::LibraryWatcher;
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 const EMBEDDED_LOGO_PNG: &[u8] = include_bytes!("../../../../public/lokal-icon-sticker.png");
@@ -74,11 +79,24 @@ pub enum HomeTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     Appearance,
-    Library,
-    Playback,
+    AudioPlayback,
+    LibraryDownloads,
+    LinkRemote,
     Addons,
     Integrations,
-    Shortcuts,
+    DataAbout,
+}
+
+impl SettingsTab {
+    pub const ALL: [(&'static str, Self); 7] = [
+        ("Appearance", Self::Appearance),
+        ("Audio & Playback", Self::AudioPlayback),
+        ("Library & Downloads", Self::LibraryDownloads),
+        ("Link & Remote", Self::LinkRemote),
+        ("Addons", Self::Addons),
+        ("Integrations", Self::Integrations),
+        ("Data & About", Self::DataAbout),
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +144,8 @@ impl VisualizerStyle {
 pub enum TextInputTarget {
     None,
     GlobalSearch,
+    SettingsSearch,
+    RemoteDeviceName,
     NewPlaylist,
     RadioSearch,
     OnlineSearch,
@@ -139,12 +159,48 @@ pub enum TextInputTarget {
     TagYear,
 }
 
+#[derive(Debug, Clone)]
+pub struct TrackContextMenu {
+    pub track_idx: usize,
+    pub row_pos: Option<usize>,
+    pub x: f32,
+    pub y: f32,
+    pub confirm_delete: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum DownloadRetryKind {
+    Online(OnlineTrack),
+    Url(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct DuplicateGroup {
+    pub title: String,
+    pub artist: String,
+    pub count: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct SpectralAuditProgress {
     pub total: AtomicUsize,
     pub checked: AtomicUsize,
     pub suspect: AtomicUsize,
     pub done: AtomicBool,
+}
+
+#[derive(Debug, Default)]
+pub struct BatchLyricsProgress {
+    pub total: AtomicUsize,
+    pub checked: AtomicUsize,
+    pub fetched: AtomicUsize,
+    pub done: AtomicBool,
+}
+
+enum CastActionResult {
+    Started { device: CastDevice, title: String },
+    Stopped { device_name: String },
+    Error(String),
 }
 
 pub struct StartupPayload {
@@ -200,6 +256,7 @@ pub struct LokalApp {
     pub media_keys: OsMediaControls,
     pub discord_rpc: DiscordRpc,
     pub remote_server: Option<RemoteServer>,
+    remote_device_id: String,
     pub watcher: LibraryWatcher,
     pub telemetry: RuntimeTelemetry,
     pub music_folders: Vec<PathBuf>,
@@ -208,6 +265,7 @@ pub struct LokalApp {
     pub page: NavPage,
     pub home_tab: HomeTab,
     pub settings_tab: SettingsTab,
+    pub settings_search: String,
     pub inspector_open: bool,
     pub inspector_tab: InspectorTab,
     pub fullscreen: FullscreenMode,
@@ -215,6 +273,7 @@ pub struct LokalApp {
     pub theme: ThemeKind,
 
     pub input_target: TextInputTarget,
+    pub text_selected_all: bool,
     pub search_query: String,
     pub quality_filter: QualityFilter,
     pub sort_order: SortOrder,
@@ -228,6 +287,9 @@ pub struct LokalApp {
     pub lyrics_provider: LyricsProvider,
     pub lyrics_loading: bool,
     lyrics_rx: Option<Receiver<(String, Option<(LyricsDocument, String)>)>>,
+    pub insp_lyrics_scroll: ScrollHandle,
+    pub fs_lyrics_scroll: ScrollHandle,
+    last_scrolled_lyric_line: Option<usize>,
     scrobbled_current_track: bool,
 
     pub eq_enabled: bool,
@@ -236,9 +298,18 @@ pub struct LokalApp {
 
     pub new_playlist_name: String,
     pub show_add_to_playlist: bool,
+    pub confirm_delete_playlist_id: Option<String>,
 
-    // Inline Tag Editor state
+    // Floating overlays
+    pub context_menu: Option<TrackContextMenu>,
+    pub show_devices_popover: bool,
+
+    // Sleep Timer
+    pub sleep_timer_end: Option<Instant>,
+
+    // Inline Tag Editor state (works for ANY track!)
     pub editing_tags: bool,
+    pub editing_tags_track_idx: Option<usize>,
     pub tag_title: String,
     pub tag_artist: String,
     pub tag_album: String,
@@ -257,7 +328,7 @@ pub struct LokalApp {
     pub radio_show_favorites: bool,
     radio_rx: Option<Receiver<Result<Vec<RadioStation>, String>>>,
 
-    // Online Search, Addons & Downloader state
+    // Online Search, Addons & Persistent Concurrent Downloader state
     pub ytdlp_installed: bool,
     pub online_source: OnlineSource,
     pub online_query: String,
@@ -266,31 +337,43 @@ pub struct LokalApp {
     pub paste_link_url: String,
     pub addon_manifest_input: String,
     pub downloads: Vec<DownloadJob>,
+    download_retries: HashMap<String, DownloadRetryKind>,
     online_search_rx: Option<Receiver<Result<Vec<OnlineTrack>, String>>>,
     online_stream_rx: Option<Receiver<(String, Result<(String, Option<String>), String>)>>,
-    download_rx: Option<Receiver<(String, Result<PathBuf, String>)>>,
+    download_tx: Sender<(String, Result<PathBuf, String>)>,
+    download_rx: Receiver<(String, Result<PathBuf, String>)>,
     addon_install_rx: Option<Receiver<Result<InstalledAddon, String>>>,
 
-    // UPnP / DLNA Cast state
+    // UPnP / DLNA Cast state (async background casting)
     pub cast_devices: Vec<CastDevice>,
     pub cast_scanning: bool,
     pub active_cast_device: Option<CastDevice>,
     cast_scan_rx: Option<Receiver<Result<Vec<CastDevice>, String>>>,
+    cast_action_tx: Sender<CastActionResult>,
+    cast_action_rx: Receiver<CastActionResult>,
 
-    // Background Scan & Spectral Fake-FLAC Audit
+    // Background Scan, Spectral Audit, Batch Lyrics, Duplicate Finder
     pub scan_progress: Option<Arc<ScanProgress>>,
     scan_rx: Option<Receiver<ScanResult>>,
     pub spectral_progress: Option<Arc<SpectralAuditProgress>>,
     spectral_rx: Option<Receiver<Vec<(String, String, Option<u32>)>>>,
+    pub batch_lyrics_progress: Option<Arc<BatchLyricsProgress>>,
+    batch_lyrics_rx: Option<Receiver<(usize, usize)>>,
+    pub duplicate_groups: Vec<DuplicateGroup>,
+    pub duplicate_scan_ran: bool,
 
     pub status_toast: Option<(String, Instant)>,
     pub logo_image: Arc<Image>,
 
+    // Slider bounds + drag tracking
     pub seek_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub vol_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub fs_seek_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub fs_vol_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub eq_band_bounds: [Rc<Cell<Option<Bounds<Pixels>>>>; 10],
+    pub dragging_seek: Option<bool>,
+    pub dragging_volume: Option<bool>,
+    pub dragging_eq_band: Option<usize>,
 
     last_mem_refresh: Instant,
 }
@@ -302,13 +385,21 @@ impl LokalApp {
 
         let thumb_dir = payload.db.paths.thumb_cache_dir.clone();
         let library = LibraryIndex::from_tracks(payload.tracks);
-        let audio = AudioEngine::new();
+        let mut audio = AudioEngine::new();
+        let output_devices = AudioEngine::list_output_devices();
+
+        // Restore saved output device if it is still connected
+        if let Some(ref wanted_dev) = payload.settings.output_device {
+            if output_devices.iter().any(|d| &d.name == wanted_dev) {
+                let _ = audio.set_output_device(Some(wanted_dev.clone()));
+            }
+        }
+
         audio.set_volume(payload.settings.volume);
         audio.set_speed(payload.settings.playback_speed);
         audio.set_fade_secs(payload.settings.crossfade_secs);
         audio.set_eq(payload.settings.eq_enabled, payload.settings.eq_gains);
         let snapshot = audio.snapshot();
-        let output_devices = AudioEngine::list_output_devices();
 
         let mut queue = PlayQueue::new();
         queue.shuffle = payload.settings.shuffle;
@@ -319,20 +410,21 @@ impl LokalApp {
             watcher.watch_folders(&payload.music_folders);
         }
 
+        let remote_device_id = format!("lokal-desktop-{}", uuid::Uuid::new_v4());
+        let remote_cfg = RemoteConfig {
+            device_id: remote_device_id.clone(),
+            device_name: payload.settings.remote_device_name.clone(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            require_pin: payload.settings.remote_require_pin,
+            pin: payload.settings.remote_pin.clone(),
+        };
         let remote_server = if payload.settings.remote_server_enabled {
-            RemoteServer::start(payload.settings.remote_port).ok()
+            RemoteServer::start_with_config(payload.settings.remote_port, remote_cfg).ok()
         } else {
             None
         };
 
-        let theme = match payload.settings.theme.as_str() {
-            "oled" => ThemeKind::Oled,
-            "midnight" => ThemeKind::Midnight,
-            "warm" => ThemeKind::Warm,
-            "light" => ThemeKind::Light,
-            _ => ThemeKind::Dark,
-        };
-
+        let theme = ThemeKind::from_key(&payload.settings.theme);
         let recap_report = build_recap(&payload.play_history, &library, RecapPeriod::Month);
 
         let focus_handle = cx.focus_handle();
@@ -347,6 +439,8 @@ impl LokalApp {
         let eq_gains = payload.settings.eq_gains;
         let inspector_open = payload.settings.inspector_open;
         let ytdlp_installed = ytdlp_available();
+        let (download_tx, download_rx) = mpsc::channel();
+        let (cast_action_tx, cast_action_rx) = mpsc::channel();
 
         let mut app = Self {
             focus_handle,
@@ -362,6 +456,7 @@ impl LokalApp {
             media_keys: OsMediaControls::new(),
             discord_rpc: DiscordRpc::new(None),
             remote_server,
+            remote_device_id,
             watcher,
             telemetry: payload.telemetry,
             music_folders: payload.music_folders,
@@ -370,6 +465,7 @@ impl LokalApp {
             page: NavPage::Home,
             home_tab: HomeTab::Overview,
             settings_tab: SettingsTab::Appearance,
+            settings_search: String::new(),
             inspector_open,
             inspector_tab: InspectorTab::Details,
             fullscreen: FullscreenMode::None,
@@ -377,6 +473,7 @@ impl LokalApp {
             theme,
 
             input_target: TextInputTarget::None,
+            text_selected_all: false,
             search_query: String::new(),
             quality_filter: QualityFilter::All,
             sort_order: SortOrder::RecentlyAdded,
@@ -390,6 +487,9 @@ impl LokalApp {
             lyrics_provider: LyricsProvider::Auto,
             lyrics_loading: false,
             lyrics_rx: None,
+            insp_lyrics_scroll: ScrollHandle::new(),
+            fs_lyrics_scroll: ScrollHandle::new(),
+            last_scrolled_lyric_line: None,
             scrobbled_current_track: false,
 
             eq_enabled,
@@ -402,8 +502,13 @@ impl LokalApp {
 
             new_playlist_name: String::new(),
             show_add_to_playlist: false,
+            confirm_delete_playlist_id: None,
+            context_menu: None,
+            show_devices_popover: false,
+            sleep_timer_end: None,
 
             editing_tags: false,
+            editing_tags_track_idx: None,
             tag_title: String::new(),
             tag_artist: String::new(),
             tag_album: String::new(),
@@ -428,20 +533,28 @@ impl LokalApp {
             paste_link_url: String::new(),
             addon_manifest_input: String::new(),
             downloads: Vec::new(),
+            download_retries: HashMap::new(),
             online_search_rx: None,
             online_stream_rx: None,
-            download_rx: None,
+            download_tx,
+            download_rx,
             addon_install_rx: None,
 
             cast_devices: Vec::new(),
             cast_scanning: false,
             active_cast_device: None,
             cast_scan_rx: None,
+            cast_action_tx,
+            cast_action_rx,
 
             scan_progress: None,
             scan_rx: None,
             spectral_progress: None,
             spectral_rx: None,
+            batch_lyrics_progress: None,
+            batch_lyrics_rx: None,
+            duplicate_groups: Vec::new(),
+            duplicate_scan_ran: false,
 
             status_toast: None,
             logo_image,
@@ -451,12 +564,16 @@ impl LokalApp {
             fs_seek_bounds: Rc::new(Cell::new(None)),
             fs_vol_bounds: Rc::new(Cell::new(None)),
             eq_band_bounds: std::array::from_fn(|_| Rc::new(Cell::new(None))),
+            dragging_seek: None,
+            dragging_volume: None,
+            dragging_eq_band: None,
 
             last_mem_refresh: Instant::now(),
         };
 
         app.recompute_filtered_tracks();
         app.sync_remote_library();
+        app.sync_remote_devices();
 
         if app.telemetry.existing_db_attached && !app.library.tracks.is_empty() {
             app.toast(format!(
@@ -466,7 +583,7 @@ impl LokalApp {
             ));
         }
 
-        // Start adaptive background ticker (33ms while playing, 80ms scanning, 200ms idle)
+        // Adaptive background ticker (33ms while playing, 80ms while busy, 200ms idle)
         cx.spawn(async move |this, cx| {
             loop {
                 let fast = this
@@ -478,8 +595,11 @@ impl LokalApp {
                     .read_with(cx, |app, _| {
                         app.scan_progress.is_some()
                             || app.spectral_progress.is_some()
+                            || app.batch_lyrics_progress.is_some()
                             || app.radio_loading
                             || app.lyrics_loading
+                            || app.downloads.iter().any(|d| d.status == DownloadStatus::Downloading)
+                            || app.sleep_timer_end.is_some()
                     })
                     .unwrap_or(false);
                 let delay = if fast {
@@ -503,16 +623,18 @@ impl LokalApp {
         app
     }
 
+    pub fn palette(&self) -> ThemePalette {
+        let accent = AccentOverride::from_key(self.settings.accent_override.as_deref());
+        self.theme.palette_with_accent(accent)
+    }
+
+    pub fn effective_lyrics_position(&self) -> f64 {
+        (self.snapshot.position_secs + (self.settings.lyrics_offset_ms as f64 / 1000.0)).max(0.0)
+    }
+
     pub fn save_settings(&mut self) {
-        self.settings.theme = match self.theme {
-            ThemeKind::Dark => "dark",
-            ThemeKind::Oled => "oled",
-            ThemeKind::Midnight => "midnight",
-            ThemeKind::Warm => "warm",
-            ThemeKind::Light => "light",
-        }
-        .to_string();
-        self.settings.volume = self.snapshot.volume;
+        self.settings.theme = self.theme.key().to_string();
+        self.settings.volume = self.snapshot.volume.clamp(0.0, self.settings.max_volume());
         self.settings.shuffle = self.queue.shuffle;
         self.settings.set_repeat_mode(self.queue.repeat);
         self.settings.eq_enabled = self.eq_enabled;
@@ -534,9 +656,81 @@ impl LokalApp {
         }
     }
 
+    pub fn dismiss_overlays(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if self.input_target != TextInputTarget::None {
+            self.input_target = TextInputTarget::None;
+            self.text_selected_all = false;
+            changed = true;
+        }
+        if self.context_menu.is_some() {
+            self.context_menu = None;
+            changed = true;
+        }
+        if self.show_devices_popover {
+            self.show_devices_popover = false;
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn copy_to_clipboard(&mut self, text: String, msg: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.toast(msg);
+        cx.notify();
+    }
+
+    pub fn sleep_timer_remaining_secs(&self) -> Option<u64> {
+        let end = self.sleep_timer_end?;
+        let now = Instant::now();
+        if end > now {
+            Some((end - now).as_secs())
+        } else {
+            Some(0)
+        }
+    }
+
+    pub fn set_sleep_timer(&mut self, minutes: Option<u64>, cx: &mut Context<Self>) {
+        match minutes {
+            Some(m) if m > 0 => {
+                self.sleep_timer_end = Some(Instant::now() + Duration::from_secs(m * 60));
+                self.toast(format!("Sleep timer set for {m} min"));
+            }
+            _ => {
+                self.sleep_timer_end = None;
+                self.toast("Sleep timer turned off");
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn cycle_sleep_timer(&mut self, cx: &mut Context<Self>) {
+        let next = match self.sleep_timer_remaining_secs() {
+            None => Some(15),
+            Some(s) if s <= 15 * 60 => Some(30),
+            Some(s) if s <= 30 * 60 => Some(45),
+            Some(s) if s <= 45 * 60 => Some(60),
+            _ => None,
+        };
+        self.set_sleep_timer(next, cx);
+    }
+
     fn tick(&mut self, cx: &mut Context<Self>) {
         let prev_status = self.snapshot.status;
         self.snapshot = self.audio.snapshot();
+
+        // Sleep timer expiry check
+        if let Some(end) = self.sleep_timer_end {
+            if Instant::now() >= end {
+                self.sleep_timer_end = None;
+                self.audio.pause();
+                self.snapshot = self.audio.snapshot();
+                self.toast("Sleep timer ended — playback paused");
+                cx.notify();
+            }
+        }
 
         if self.snapshot.track_ended && self.active_station.is_none() {
             self.play_next(false, cx);
@@ -545,6 +739,21 @@ impl LokalApp {
         if prev_status != self.snapshot.status {
             self.media_keys
                 .update_playback(self.snapshot.status, self.snapshot.position_secs);
+        }
+
+        // Auto-scroll synced lyrics when active line changes
+        if let Some(ref doc) = self.current_lyrics {
+            if doc.synced {
+                let active = active_line_index(doc, self.effective_lyrics_position());
+                if active != self.last_scrolled_lyric_line {
+                    self.last_scrolled_lyric_line = active;
+                    if let Some(idx) = active {
+                        // In inspector lyrics, child 0 is providers bar, child 1 is header, lines start at index 2
+                        self.insp_lyrics_scroll.scroll_to_item(idx + 2);
+                        self.fs_lyrics_scroll.scroll_to_item(idx);
+                    }
+                }
+            }
         }
 
         // Scrobble + record play_history once 50% or 120s of a local track has played
@@ -619,6 +828,7 @@ impl LokalApp {
                 if scanned_n > 0 {
                     let _ = self.db.upsert_scanned_tracks(&result.scanned);
                 }
+                invalidate_artwork_cache();
                 self.reload_library_from_db();
                 self.telemetry.last_scan_ms = Some(elapsed);
                 self.telemetry.last_scan_count = scanned_n + skipped_n;
@@ -650,6 +860,18 @@ impl LokalApp {
             }
         }
 
+        // Check completed Batch Lyrics Index
+        if let Some(ref rx) = self.batch_lyrics_rx {
+            if let Ok((checked, fetched)) = rx.try_recv() {
+                self.batch_lyrics_rx = None;
+                self.batch_lyrics_progress = None;
+                self.toast(format!(
+                    "Batch lyrics complete: fetched {fetched} new lyrics ({checked} tracks checked)"
+                ));
+                cx.notify();
+            }
+        }
+
         // Check completed online lyrics fetch
         if let Some(ref rx) = self.lyrics_rx {
             if let Ok((track_id, res)) = rx.try_recv() {
@@ -664,6 +886,8 @@ impl LokalApp {
                     let _ = self.db.save_cached_lyrics(&track_id, ltype, &raw, &doc.source);
                     if still_same {
                         self.current_lyrics = Some(doc);
+                        self.last_scrolled_lyric_line = None;
+                        self.sync_remote_queue_and_lyrics();
                     }
                 } else if still_same {
                     self.toast("No online lyrics matched this track");
@@ -726,29 +950,30 @@ impl LokalApp {
             }
         }
 
-        // Check completed Download job
-        if let Some(ref rx) = self.download_rx {
-            if let Ok((job_id, res)) = rx.try_recv() {
-                self.download_rx = None;
-                let mut should_scan = false;
-                if let Some(job) = self.downloads.iter_mut().find(|j| j.id == job_id) {
-                    match res {
-                        Ok(path) => {
-                            let label = path.to_string_lossy().into_owned();
-                            job.status = DownloadStatus::Completed(label);
-                            should_scan = true;
-                        }
-                        Err(e) => {
-                            job.status = DownloadStatus::Failed(e);
-                        }
+        // Drain ALL completed concurrent download jobs from persistent channel!
+        let mut any_download_completed = false;
+        let mut any_download_updated = false;
+        while let Ok((job_id, res)) = self.download_rx.try_recv() {
+            any_download_updated = true;
+            if let Some(job) = self.downloads.iter_mut().find(|j| j.id == job_id) {
+                match res {
+                    Ok(path) => {
+                        let label = path.to_string_lossy().into_owned();
+                        job.status = DownloadStatus::Completed(label);
+                        any_download_completed = true;
+                    }
+                    Err(e) => {
+                        job.status = DownloadStatus::Failed(e);
                     }
                 }
-                if should_scan {
-                    self.toast("Download complete — indexing into your library!");
-                    self.start_background_scan(cx);
-                }
-                cx.notify();
             }
+        }
+        if any_download_completed {
+            self.toast("Download complete — indexing into your library!");
+            self.start_background_scan(cx);
+        }
+        if any_download_updated {
+            cx.notify();
         }
 
         // Check completed Addon manifest install
@@ -778,6 +1003,7 @@ impl LokalApp {
                     Ok(devs) => {
                         self.toast(format!("Found {} UPnP / DLNA renderer(s) on LAN", devs.len()));
                         self.cast_devices = devs;
+                        self.sync_remote_devices();
                     }
                     Err(e) => self.toast(format!("LAN scan failed: {e}")),
                 }
@@ -785,7 +1011,30 @@ impl LokalApp {
             }
         }
 
-        // Sync state with embedded Phone Remote HTTP server & process phone commands
+        // Drain async background UPnP cast actions
+        while let Ok(res) = self.cast_action_rx.try_recv() {
+            match res {
+                CastActionResult::Started { device, title } => {
+                    self.audio.pause();
+                    self.snapshot = self.audio.snapshot();
+                    let name = device.name.clone();
+                    self.active_cast_device = Some(device);
+                    self.sync_remote_devices();
+                    self.toast(format!("Casting \"{title}\" to {name}"));
+                }
+                CastActionResult::Stopped { device_name } => {
+                    self.active_cast_device = None;
+                    self.sync_remote_devices();
+                    self.toast(format!("Stopped casting on {device_name}"));
+                }
+                CastActionResult::Error(e) => {
+                    self.toast(format!("Cast failed: {e}"));
+                }
+            }
+            cx.notify();
+        }
+
+        // Sync state with Lokal Link v2 server & process incoming remote/handoff commands
         self.sync_remote_state();
         let remote_cmds = self
             .remote_server
@@ -793,34 +1042,7 @@ impl LokalApp {
             .map(|s| s.poll_commands())
             .unwrap_or_default();
         for cmd in remote_cmds {
-            match cmd {
-                RemoteCommand::Toggle => self.toggle_play_pause(cx),
-                RemoteCommand::Play => self.audio.play(),
-                RemoteCommand::Pause => self.audio.pause(),
-                RemoteCommand::Next => self.play_next(true, cx),
-                RemoteCommand::Previous => self.play_previous(cx),
-                RemoteCommand::Seek { secs } => self.audio.seek(secs),
-                RemoteCommand::Volume { volume } => {
-                    self.audio.set_volume(volume);
-                    self.snapshot = self.audio.snapshot();
-                    self.save_settings();
-                }
-                RemoteCommand::ToggleShuffle => {
-                    self.queue.toggle_shuffle();
-                    self.save_settings();
-                }
-                RemoteCommand::CycleRepeat => {
-                    self.queue.cycle_repeat();
-                    self.save_settings();
-                }
-                RemoteCommand::PlayTrack { index } => {
-                    if index < self.library.tracks.len() {
-                        let all: Vec<usize> = (0..self.library.tracks.len()).collect();
-                        self.play_list(all, index, cx);
-                    }
-                }
-            }
-            cx.notify();
+            self.handle_remote_command(cmd, cx);
         }
 
         // Sync opt-in Discord Rich Presence on status transitions
@@ -840,11 +1062,153 @@ impl LokalApp {
         } else if self.snapshot.status == PlaybackStatus::Playing
             || self.scan_progress.is_some()
             || self.spectral_progress.is_some()
+            || self.batch_lyrics_progress.is_some()
             || self.online_searching
             || self.cast_scanning
+            || self.sleep_timer_end.is_some()
         {
             cx.notify();
         }
+    }
+
+    fn handle_remote_command(&mut self, cmd: RemoteCommand, cx: &mut Context<Self>) {
+        match cmd {
+            RemoteCommand::Toggle => self.toggle_play_pause(cx),
+            RemoteCommand::Play => self.audio.play(),
+            RemoteCommand::Pause => self.audio.pause(),
+            RemoteCommand::Next => self.play_next(true, cx),
+            RemoteCommand::Previous => self.play_previous(cx),
+            RemoteCommand::Seek { secs } => self.audio.seek(secs),
+            RemoteCommand::Volume { volume } => {
+                self.set_volume_clamped(volume, cx);
+                return;
+            }
+            RemoteCommand::ToggleShuffle => {
+                self.queue.toggle_shuffle();
+                self.save_settings();
+                self.sync_remote_queue_and_lyrics();
+            }
+            RemoteCommand::CycleRepeat => {
+                self.queue.cycle_repeat();
+                self.save_settings();
+            }
+            RemoteCommand::ToggleLike => {
+                if let Some(tidx) = self.current_track_index {
+                    self.toggle_like(tidx, cx);
+                    return;
+                }
+            }
+            RemoteCommand::PlayTrack { index } => {
+                if index < self.library.tracks.len() {
+                    let all: Vec<usize> = (0..self.library.tracks.len()).collect();
+                    self.play_list(all, index, cx);
+                }
+            }
+            RemoteCommand::PlayTrackId { track_id } => {
+                if let Some(&idx) = self.library.id_to_index.get(&track_id) {
+                    let all: Vec<usize> = (0..self.library.tracks.len()).collect();
+                    self.play_list(all, idx, cx);
+                }
+            }
+            RemoteCommand::QueueNext { track_id } => {
+                if let Some(&idx) = self.library.id_to_index.get(&track_id) {
+                    self.queue_play_next(idx, cx);
+                    return;
+                }
+            }
+            RemoteCommand::QueueAppend { track_id } => {
+                if let Some(&idx) = self.library.id_to_index.get(&track_id) {
+                    self.queue_append(idx, cx);
+                    return;
+                }
+            }
+            RemoteCommand::QueueJump { queue_index } => {
+                if let Some(ti) = self.queue.jump_to_index(queue_index) {
+                    self.start_track_index(ti, cx);
+                    return;
+                }
+            }
+            RemoteCommand::QueueRemove { queue_index } => {
+                if self.queue.remove_at(queue_index) {
+                    self.sync_remote_queue_and_lyrics();
+                }
+            }
+            RemoteCommand::QueueMove { from, to } => {
+                if self.queue.move_active(from, to) {
+                    self.sync_remote_queue_and_lyrics();
+                }
+            }
+            RemoteCommand::QueueClear => {
+                self.queue.clear();
+                self.sync_remote_queue_and_lyrics();
+            }
+            RemoteCommand::SetSpeed { speed } => {
+                self.set_playback_speed(speed.clamp(0.5, 2.0), cx);
+                return;
+            }
+            RemoteCommand::SetEqEnabled { enabled } => {
+                self.eq_enabled = enabled;
+                self.audio.set_eq(self.eq_enabled, self.eq_gains);
+                self.save_settings();
+            }
+            RemoteCommand::SelectOutput { name } => {
+                self.select_output_device(Some(name), cx);
+                return;
+            }
+            RemoteCommand::CastUpnp { device_id } => {
+                if let Some(dev) = self
+                    .cast_devices
+                    .iter()
+                    .find(|d| d.id == device_id)
+                    .cloned()
+                {
+                    self.cast_current_to_device(dev, cx);
+                    return;
+                }
+            }
+            RemoteCommand::HandoffPull => {
+                self.audio.pause();
+                self.snapshot = self.audio.snapshot();
+                self.toast("Playback handed off to remote device");
+            }
+            RemoteCommand::HandoffPush {
+                track_id,
+                title,
+                artist,
+                position_ms,
+                play,
+            } => {
+                let target_idx = track_id
+                    .as_deref()
+                    .and_then(|id| self.library.id_to_index.get(id).copied())
+                    .or_else(|| {
+                        let t_l = title.as_deref()?.to_ascii_lowercase();
+                        let a_l = artist.as_deref().unwrap_or("").to_ascii_lowercase();
+                        self.library.tracks.iter().position(|t| {
+                            t.title.to_ascii_lowercase() == t_l
+                                && (a_l.is_empty() || t.artist.to_ascii_lowercase() == a_l)
+                        })
+                    })
+                    .or(self.current_track_index);
+
+                let secs = position_ms as f64 / 1000.0;
+                if let Some(idx) = target_idx {
+                    if self.current_track_index != Some(idx) {
+                        let all: Vec<usize> = (0..self.library.tracks.len()).collect();
+                        self.play_list(all, idx, cx);
+                    }
+                    self.audio.seek(secs);
+                    if play {
+                        self.audio.play();
+                    } else {
+                        self.audio.pause();
+                    }
+                    self.snapshot = self.audio.snapshot();
+                    self.toast("Resumed playback from remote Handoff");
+                }
+            }
+        }
+        cx.notify();
     }
 
     pub fn reload_library_from_db(&mut self) {
@@ -871,7 +1235,20 @@ impl LokalApp {
             st_name.as_deref(),
             self.snapshot.status,
             self.snapshot.position_secs,
+            self.settings.discord_hide_when_paused,
         );
+    }
+
+    pub fn sync_remote_config(&self) {
+        if let Some(ref srv) = self.remote_server {
+            srv.update_config(RemoteConfig {
+                device_id: self.remote_device_id.clone(),
+                device_name: self.settings.remote_device_name.clone(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                require_pin: self.settings.remote_require_pin,
+                pin: self.settings.remote_pin.clone(),
+            });
+        }
     }
 
     pub fn sync_remote_library(&self) {
@@ -892,16 +1269,157 @@ impl LokalApp {
                 duration_secs: t.duration_secs,
                 quality: t.quality_tier.label().to_string(),
                 file_path: t.file_path.clone(),
+                artwork_path: t.artwork_path.clone(),
+                liked: t.liked,
             })
             .collect();
         srv.update_library(list);
+
+        let base = srv.base_url();
+        let albums: Vec<RemoteAlbumSummary> = self
+            .library
+            .albums
+            .iter()
+            .map(|a| {
+                let first_id = a
+                    .track_indices
+                    .first()
+                    .and_then(|&ti| self.library.tracks.get(ti))
+                    .map(|t| t.id.clone());
+                let art_url = first_id.as_ref().map(|id| format!("{base}/api/artwork/{id}"));
+                RemoteAlbumSummary {
+                    name: a.name.clone(),
+                    artist: a.artist.clone(),
+                    year: a.year,
+                    track_count: a.track_indices.len(),
+                    first_track_id: first_id,
+                    artwork_url: art_url,
+                }
+            })
+            .collect();
+        let artists: Vec<RemoteArtistSummary> = self
+            .library
+            .artists
+            .iter()
+            .map(|a| {
+                let first_id = a
+                    .track_indices
+                    .first()
+                    .and_then(|&ti| self.library.tracks.get(ti))
+                    .map(|t| t.id.clone());
+                RemoteArtistSummary {
+                    name: a.name.clone(),
+                    album_count: a.album_count,
+                    track_count: a.track_indices.len(),
+                    first_track_id: first_id,
+                }
+            })
+            .collect();
+        let playlists: Vec<RemotePlaylistSummary> = self
+            .playlists
+            .iter()
+            .map(|pl| RemotePlaylistSummary {
+                id: pl.id.clone(),
+                name: pl.name.clone(),
+                track_count: pl.track_ids.len(),
+                track_ids: pl.track_ids.clone(),
+            })
+            .collect();
+        srv.update_collections(albums, artists, playlists);
+        self.sync_remote_queue_and_lyrics();
+    }
+
+    pub fn sync_remote_queue_and_lyrics(&self) {
+        let Some(ref srv) = self.remote_server else {
+            return;
+        };
+        let cur = self.queue.cursor();
+        let items: Vec<RemoteQueueItem> = self
+            .queue
+            .active_items()
+            .iter()
+            .enumerate()
+            .take(250)
+            .filter_map(|(qi, &ti)| {
+                let t = self.library.tracks.get(ti)?;
+                Some(RemoteQueueItem {
+                    queue_index: qi,
+                    track_id: t.id.clone(),
+                    title: t.title.clone(),
+                    artist: t.artist.clone(),
+                    album: t.album.clone(),
+                    duration_secs: t.duration_secs,
+                    quality: t.quality_tier.label().to_string(),
+                    is_current: cur == Some(qi),
+                })
+            })
+            .collect();
+        srv.update_queue(RemoteQueueSnapshot {
+            current_index: cur,
+            items,
+        });
+
+        let lyrics_snap = if let Some(ref doc) = self.current_lyrics {
+            RemoteLyricsSnapshot {
+                track_id: self.current_track().map(|t| t.id.clone()),
+                synced: doc.synced,
+                lines: doc
+                    .lines
+                    .iter()
+                    .map(|l| RemoteLyricLine {
+                        time_ms: l.time_secs.map(|s| (s.max(0.0) * 1000.0) as u64),
+                        text: l.text.clone(),
+                    })
+                    .collect(),
+            }
+        } else {
+            RemoteLyricsSnapshot {
+                track_id: self.current_track().map(|t| t.id.clone()),
+                synced: false,
+                lines: Vec::new(),
+            }
+        };
+        srv.update_lyrics(lyrics_snap);
+    }
+
+    pub fn sync_remote_devices(&self) {
+        let Some(ref srv) = self.remote_server else {
+            return;
+        };
+        let selected_dev = self.audio.selected_device().map(|s| s.to_string());
+        let outputs: Vec<RemoteOutputInfo> = self
+            .output_devices
+            .iter()
+            .map(|d| RemoteOutputInfo {
+                name: d.name.clone(),
+                is_default: d.is_default,
+                is_active: match &selected_dev {
+                    Some(sel) => sel == &d.name,
+                    None => d.is_default,
+                },
+            })
+            .collect();
+        let upnp: Vec<RemoteUpnpInfo> = self
+            .cast_devices
+            .iter()
+            .map(|c| RemoteUpnpInfo {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                is_active: self
+                    .active_cast_device
+                    .as_ref()
+                    .map(|a| a.id == c.id)
+                    .unwrap_or(false),
+            })
+            .collect();
+        srv.update_devices_state(outputs, upnp);
     }
 
     pub fn sync_remote_state(&self) {
         let Some(ref srv) = self.remote_server else {
             return;
         };
-        let (title, artist, album, quality, artwork_path, track_id) =
+        let (title, artist, album, quality, artwork_path, track_id, liked) =
             if let Some(ref st) = self.active_station {
                 (
                     st.name.clone(),
@@ -910,6 +1428,7 @@ impl LokalApp {
                     "LIVE".into(),
                     None,
                     Some(st.id.clone()),
+                    false,
                 )
             } else if let Some(t) = self.current_track() {
                 (
@@ -919,6 +1438,7 @@ impl LokalApp {
                     t.quality_tier.label().to_string(),
                     t.artwork_path.clone(),
                     Some(t.id.clone()),
+                    t.liked,
                 )
             } else {
                 (
@@ -928,8 +1448,15 @@ impl LokalApp {
                     "LOKAL".into(),
                     None,
                     None,
+                    false,
                 )
             };
+
+        let active_lyric = self.current_lyrics.as_ref().and_then(|doc| {
+            let idx = active_line_index(doc, self.effective_lyrics_position())?;
+            doc.lines.get(idx).map(|l| l.text.clone())
+        });
+
         srv.update_state(RemoteStateSnapshot {
             playing: self.snapshot.status == PlaybackStatus::Playing,
             is_live: self.active_station.is_some(),
@@ -939,11 +1466,23 @@ impl LokalApp {
             quality,
             position_secs: self.snapshot.position_secs,
             duration_secs: self.effective_duration(),
+            server_time_ms: 0,
             volume: self.snapshot.volume,
+            playback_speed: self.settings.playback_speed,
             shuffle: self.queue.shuffle,
             repeat: self.settings.repeat.clone(),
+            liked,
+            eq_enabled: self.eq_enabled,
+            output_device: self.snapshot.pipeline.device_name.clone(),
+            artwork_rev: 0,
             artwork_path,
             track_id,
+            stream_url: None,
+            artwork_url: None,
+            active_lyric,
+            queue_len: self.queue.queue_len(),
+            device_name: self.settings.remote_device_name.clone(),
+            connected_count: 0,
         });
     }
 
@@ -952,19 +1491,64 @@ impl LokalApp {
             srv.stop();
             self.settings.remote_server_enabled = false;
             self.save_settings();
-            self.toast("Phone Remote Server stopped");
+            self.toast("Lokal Link v2 Remote Server stopped");
         } else {
-            match RemoteServer::start(self.settings.remote_port) {
+            let cfg = RemoteConfig {
+                device_id: self.remote_device_id.clone(),
+                device_name: self.settings.remote_device_name.clone(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                require_pin: self.settings.remote_require_pin,
+                pin: self.settings.remote_pin.clone(),
+            };
+            match RemoteServer::start_with_config(self.settings.remote_port, cfg) {
                 Ok(srv) => {
                     let url = srv.base_url();
                     self.remote_server = Some(srv);
                     self.settings.remote_server_enabled = true;
                     self.save_settings();
                     self.sync_remote_library();
+                    self.sync_remote_devices();
                     self.sync_remote_state();
-                    self.toast(format!("Phone Remote live at {url}"));
+                    self.toast(format!("Lokal Link v2 live at {url}"));
                 }
-                Err(e) => self.toast(format!("Could not start Phone Remote: {e}")),
+                Err(e) => self.toast(format!("Could not start Lokal Link server: {e}")),
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn regenerate_remote_pin(&mut self, cx: &mut Context<Self>) {
+        self.settings.remote_pin = generate_pairing_pin();
+        self.save_settings();
+        self.sync_remote_config();
+        self.toast(format!("New pairing PIN: {}", self.settings.remote_pin));
+        cx.notify();
+    }
+
+    pub fn set_remote_port(&mut self, port: u16, cx: &mut Context<Self>) {
+        self.settings.remote_port = port;
+        self.save_settings();
+        if self.remote_server.is_some() {
+            if let Some(mut old) = self.remote_server.take() {
+                old.stop();
+            }
+            let cfg = RemoteConfig {
+                device_id: self.remote_device_id.clone(),
+                device_name: self.settings.remote_device_name.clone(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                require_pin: self.settings.remote_require_pin,
+                pin: self.settings.remote_pin.clone(),
+            };
+            match RemoteServer::start_with_config(port, cfg) {
+                Ok(srv) => {
+                    let url = srv.base_url();
+                    self.remote_server = Some(srv);
+                    self.sync_remote_library();
+                    self.sync_remote_devices();
+                    self.sync_remote_state();
+                    self.toast(format!("Lokal Link moved to {url}"));
+                }
+                Err(e) => self.toast(format!("Port {port} failed: {e}")),
             }
         }
         cx.notify();
@@ -984,6 +1568,7 @@ impl LokalApp {
         cx.notify();
     }
 
+    /// Runs UPnP SOAP casting on a background thread so the UI never freezes.
     pub fn cast_current_to_device(&mut self, device: CastDevice, cx: &mut Context<Self>) {
         let Some(track) = self.current_track().cloned() else {
             self.toast("Play or select a local track before casting");
@@ -991,10 +1576,18 @@ impl LokalApp {
             return;
         };
         if self.remote_server.is_none() {
-            match RemoteServer::start(self.settings.remote_port) {
+            let cfg = RemoteConfig {
+                device_id: self.remote_device_id.clone(),
+                device_name: self.settings.remote_device_name.clone(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                require_pin: false, // UPnP TVs/speakers don't send custom PIN headers
+                pin: self.settings.remote_pin.clone(),
+            };
+            match RemoteServer::start_with_config(self.settings.remote_port, cfg) {
                 Ok(srv) => {
                     self.remote_server = Some(srv);
                     self.sync_remote_library();
+                    self.sync_remote_devices();
                 }
                 Err(e) => {
                     self.toast(format!("Need LAN media server for casting: {e}"));
@@ -1004,22 +1597,40 @@ impl LokalApp {
             }
         }
         let base = self.remote_server.as_ref().unwrap().base_url();
-        let media_url = format!("{base}/api/stream/{}", track.id);
-        match cast_url_to_renderer(&device, &media_url, &track.title, &track.artist) {
-            Ok(()) => {
-                self.audio.pause();
-                self.active_cast_device = Some(device.clone());
-                self.toast(format!("Casting \"{}\" to {}", track.title, device.name));
+        let pin_suffix = if self.settings.remote_require_pin {
+            format!("?pin={}", self.settings.remote_pin)
+        } else {
+            String::new()
+        };
+        let media_url = format!("{base}/api/stream/{}{pin_suffix}", track.id);
+        let tx = self.cast_action_tx.clone();
+        self.toast(format!("Connecting to {}…", device.name));
+        std::thread::spawn(move || {
+            match cast_url_to_renderer(&device, &media_url, &track.title, &track.artist) {
+                Ok(()) => {
+                    let _ = tx.send(CastActionResult::Started {
+                        device,
+                        title: track.title,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(CastActionResult::Error(e.to_string()));
+                }
             }
-            Err(e) => self.toast(format!("Cast failed: {e}")),
-        }
+        });
         cx.notify();
     }
 
+    /// Stops UPnP renderer on a background thread so the UI never blocks.
     pub fn stop_casting(&mut self, device: CastDevice, cx: &mut Context<Self>) {
-        let _ = stop_renderer(&device);
+        let tx = self.cast_action_tx.clone();
+        let name = device.name.clone();
         self.active_cast_device = None;
-        self.toast(format!("Stopped casting on {}", device.name));
+        self.sync_remote_devices();
+        std::thread::spawn(move || {
+            let _ = stop_renderer(&device);
+            let _ = tx.send(CastActionResult::Stopped { device_name: name });
+        });
         cx.notify();
     }
 
@@ -1053,6 +1664,17 @@ impl LokalApp {
     }
 
     fn download_destination_dir(&mut self) -> PathBuf {
+        if let Some(ref custom) = self.settings.download_folder {
+            let pb = PathBuf::from(custom);
+            if !custom.trim().is_empty() {
+                let _ = std::fs::create_dir_all(&pb);
+                if !self.music_folders.contains(&pb) {
+                    self.music_folders.push(pb.clone());
+                    let _ = self.db.save_music_folders(&self.music_folders);
+                }
+                return pb;
+            }
+        }
         if let Some(first) = self.music_folders.first() {
             return first.clone();
         }
@@ -1063,10 +1685,29 @@ impl LokalApp {
         dir
     }
 
+    pub fn pick_download_folder(&mut self, cx: &mut Context<Self>) {
+        if let Some(folder) = rfd::FileDialog::new()
+            .set_title("Select Download Folder for Lokal")
+            .pick_folder()
+        {
+            self.settings.download_folder = Some(folder.to_string_lossy().into_owned());
+            self.save_settings();
+            self.toast(format!("Download folder set to {}", folder.display()));
+            cx.notify();
+        }
+    }
+
+    pub fn reset_download_folder(&mut self, cx: &mut Context<Self>) {
+        self.settings.download_folder = None;
+        self.save_settings();
+        self.toast("Download folder reset to first music folder");
+        cx.notify();
+    }
+
     pub fn download_online_result(&mut self, track: OnlineTrack, cx: &mut Context<Self>) {
         let dest = self.download_destination_dir();
         let fmt = self.settings.download_format;
-        let job_id = format!("dl-{}", chrono::Utc::now().timestamp_millis());
+        let job_id = format!("dl-{}", uuid::Uuid::new_v4());
         self.downloads.insert(
             0,
             DownloadJob {
@@ -1076,9 +1717,10 @@ impl LokalApp {
                 status: DownloadStatus::Downloading,
             },
         );
+        self.download_retries
+            .insert(job_id.clone(), DownloadRetryKind::Online(track.clone()));
         let toast_title = track.title.clone();
-        let (tx, rx) = mpsc::channel();
-        self.download_rx = Some(rx);
+        let tx = self.download_tx.clone();
         std::thread::spawn(move || {
             let res = download_online_track(&track, &dest, fmt).map_err(|e| e.to_string());
             let _ = tx.send((job_id, res));
@@ -1098,7 +1740,7 @@ impl LokalApp {
         self.input_target = TextInputTarget::None;
         let dest = self.download_destination_dir();
         let fmt = self.settings.download_format;
-        let job_id = format!("url-{}", chrono::Utc::now().timestamp_millis());
+        let job_id = format!("url-{}", uuid::Uuid::new_v4());
         self.downloads.insert(
             0,
             DownloadJob {
@@ -1108,13 +1750,56 @@ impl LokalApp {
                 status: DownloadStatus::Downloading,
             },
         );
-        let (tx, rx) = mpsc::channel();
-        self.download_rx = Some(rx);
+        self.download_retries
+            .insert(job_id.clone(), DownloadRetryKind::Url(url.clone()));
+        let tx = self.download_tx.clone();
         std::thread::spawn(move || {
             let res = download_url_ytdlp(&url, &dest, fmt).map_err(|e| e.to_string());
             let _ = tx.send((job_id, res));
         });
         self.toast("Downloading URL via yt-dlp…");
+        cx.notify();
+    }
+
+    pub fn retry_download(&mut self, job_id: &str, cx: &mut Context<Self>) {
+        let Some(kind) = self.download_retries.get(job_id).cloned() else {
+            return;
+        };
+        if let Some(job) = self.downloads.iter_mut().find(|j| j.id == job_id) {
+            job.status = DownloadStatus::Downloading;
+        }
+        let dest = self.download_destination_dir();
+        let fmt = self.settings.download_format;
+        let tx = self.download_tx.clone();
+        let jid = job_id.to_string();
+        std::thread::spawn(move || {
+            let res = match kind {
+                DownloadRetryKind::Online(track) => {
+                    download_online_track(&track, &dest, fmt).map_err(|e| e.to_string())
+                }
+                DownloadRetryKind::Url(url) => {
+                    download_url_ytdlp(&url, &dest, fmt).map_err(|e| e.to_string())
+                }
+            };
+            let _ = tx.send((jid, res));
+        });
+        self.toast("Retrying download…");
+        cx.notify();
+    }
+
+    pub fn remove_download(&mut self, job_id: &str, cx: &mut Context<Self>) {
+        self.downloads.retain(|j| j.id != job_id);
+        self.download_retries.remove(job_id);
+        cx.notify();
+    }
+
+    pub fn clear_completed_downloads(&mut self, cx: &mut Context<Self>) {
+        self.downloads
+            .retain(|j| matches!(j.status, DownloadStatus::Downloading));
+        let active_ids: std::collections::HashSet<String> =
+            self.downloads.iter().map(|j| j.id.clone()).collect();
+        self.download_retries
+            .retain(|k, _| active_ids.contains(k));
         cx.notify();
     }
 
@@ -1184,12 +1869,24 @@ impl LokalApp {
             _ => None,
         };
 
-        self.filtered_tracks = self.library.filter_and_sort(
+        let mut list = self.library.filter_and_sort(
             &self.search_query,
             self.quality_filter,
             self.sort_order,
             subset.as_deref(),
         );
+
+        let min_len = self.settings.min_track_duration_secs as f64;
+        if min_len > 0.0 && matches!(self.page, NavPage::Library) {
+            list.retain(|&idx| {
+                self.library
+                    .tracks
+                    .get(idx)
+                    .map(|t| t.duration_secs >= min_len || t.duration_secs <= 0.0)
+                    .unwrap_or(true)
+            });
+        }
+        self.filtered_tracks = list;
     }
 
     pub fn navigate(&mut self, page: NavPage, cx: &mut Context<Self>) {
@@ -1199,10 +1896,43 @@ impl LokalApp {
         if page == NavPage::Radio && self.radio_stations.is_empty() && !self.radio_loading {
             self.load_radio_stations(cx);
         }
+        self.confirm_delete_playlist_id = None;
+        self.context_menu = None;
+        self.show_devices_popover = false;
         self.page = page;
         self.fullscreen = FullscreenMode::None;
         self.recompute_filtered_tracks();
         cx.notify();
+    }
+
+    pub fn navigate_to_track_album(&mut self, track_idx: usize, cx: &mut Context<Self>) {
+        let Some(track) = self.library.tracks.get(track_idx) else {
+            return;
+        };
+        let target_album = track.album.to_ascii_lowercase();
+        if let Some(alb_idx) = self
+            .library
+            .albums
+            .iter()
+            .position(|a| a.name.to_ascii_lowercase() == target_album)
+        {
+            self.navigate(NavPage::AlbumDetail(alb_idx), cx);
+        }
+    }
+
+    pub fn navigate_to_track_artist(&mut self, track_idx: usize, cx: &mut Context<Self>) {
+        let Some(track) = self.library.tracks.get(track_idx) else {
+            return;
+        };
+        let target_artist = track.artist.to_ascii_lowercase();
+        if let Some(art_idx) = self
+            .library
+            .artists
+            .iter()
+            .position(|a| a.name.to_ascii_lowercase() == target_artist)
+        {
+            self.navigate(NavPage::ArtistDetail(art_idx), cx);
+        }
     }
 
     pub fn set_recap_period(&mut self, period: RecapPeriod, cx: &mut Context<Self>) {
@@ -1241,7 +1971,108 @@ impl LokalApp {
             .map(|t| t.title.clone())
             .unwrap_or_default();
         self.queue.push_next(track_idx);
+        self.sync_remote_queue_and_lyrics();
         self.toast(format!("Queued next: {title}"));
+        cx.notify();
+    }
+
+    pub fn queue_append(&mut self, track_idx: usize, cx: &mut Context<Self>) {
+        let title = self
+            .library
+            .tracks
+            .get(track_idx)
+            .map(|t| t.title.clone())
+            .unwrap_or_default();
+        self.queue.push_back(track_idx);
+        self.sync_remote_queue_and_lyrics();
+        self.toast(format!("Added to queue: {title}"));
+        cx.notify();
+    }
+
+    pub fn queue_move_upcoming(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if self.queue.move_upcoming(from, to) {
+            self.sync_remote_queue_and_lyrics();
+            cx.notify();
+        }
+    }
+
+    pub fn save_queue_as_playlist(&mut self, cx: &mut Context<Self>) {
+        let items = self.queue.active_items().to_vec();
+        if items.is_empty() {
+            self.toast("Queue is empty");
+            cx.notify();
+            return;
+        }
+        let stamp = chrono::Local::now().format("%b %d %H:%M");
+        let name = format!("Queue {stamp}");
+        if let Ok(mut pl) = self.db.create_playlist(&name) {
+            for &ti in &items {
+                if let Some(t) = self.library.tracks.get(ti) {
+                    let _ = self.db.add_track_to_playlist(&pl.id, &t.id);
+                    pl.track_ids.push(t.id.clone());
+                }
+            }
+            let count = pl.track_ids.len();
+            self.playlists.insert(0, pl);
+            self.sync_remote_library();
+            self.toast(format!("Saved queue as \"{name}\" ({count} tracks)"));
+        }
+        cx.notify();
+    }
+
+    pub fn open_context_menu(
+        &mut self,
+        track_idx: usize,
+        row_pos: Option<usize>,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let x: f32 = pos.x.into();
+        let y: f32 = pos.y.into();
+        self.show_devices_popover = false;
+        self.context_menu = Some(TrackContextMenu {
+            track_idx,
+            row_pos,
+            x: x.max(12.0),
+            y: y.max(54.0),
+            confirm_delete: false,
+        });
+        cx.notify();
+    }
+
+    pub fn reveal_track_folder(&mut self, track_idx: usize, cx: &mut Context<Self>) {
+        let Some(track) = self.library.tracks.get(track_idx) else {
+            return;
+        };
+        let parent = Path::new(&track.file_path)
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.db.paths.data_dir.clone());
+        open_folder_in_os(parent);
+        self.toast("Opened folder in file manager");
+        cx.notify();
+    }
+
+    pub fn open_db_folder(&mut self, cx: &mut Context<Self>) {
+        open_folder_in_os(self.db.paths.data_dir.clone());
+        self.toast("Opened Lokal database folder");
+        cx.notify();
+    }
+
+    pub fn delete_track_from_library(&mut self, track_idx: usize, cx: &mut Context<Self>) {
+        let Some(track) = self.library.tracks.get(track_idx).cloned() else {
+            return;
+        };
+        if self.current_track_index == Some(track_idx) {
+            self.audio.stop();
+            self.current_track_index = None;
+            self.current_lyrics = None;
+        }
+        if self.db.delete_track(&track.id).is_ok() {
+            self.reload_library_from_db();
+            self.toast(format!("Removed \"{}\" from library", track.title));
+        }
+        self.context_menu = None;
         cx.notify();
     }
 
@@ -1327,8 +2158,10 @@ impl LokalApp {
         };
         self.active_station = None;
         self.editing_tags = false;
+        self.editing_tags_track_idx = None;
         self.show_add_to_playlist = false;
         self.scrobbled_current_track = false;
+        self.last_scrolled_lyric_line = None;
         self.current_track_index = Some(track_idx);
         self.current_dominant = track
             .artwork_path
@@ -1336,8 +2169,13 @@ impl LokalApp {
             .map(|p| self.artwork.dominant_color(p))
             .unwrap_or(RgbColor::DEFAULT_ACCENT);
 
-        // Apply ReplayGain if enabled
-        self.audio.set_replaygain_db(None);
+        // Apply ReplayGain properly when enabled
+        if self.settings.replaygain_enabled {
+            let rg_db = read_replaygain_db(Path::new(&track.file_path));
+            self.audio.set_replaygain_db(rg_db);
+        } else {
+            self.audio.set_replaygain_db(None);
+        }
 
         // Load local/embedded/cached lyrics immediately
         let cached = self.db.get_cached_lyrics(&track.id).ok().flatten();
@@ -1375,6 +2213,8 @@ impl LokalApp {
                 self.toast(format!("Playback error: {e}"));
             }
         }
+        self.sync_remote_queue_and_lyrics();
+        self.sync_remote_state();
         cx.notify();
     }
 
@@ -1405,7 +2245,55 @@ impl LokalApp {
     pub fn play_next(&mut self, manual: bool, cx: &mut Context<Self>) {
         if let Some(next_idx) = self.queue.next(manual) {
             self.start_track_index(next_idx, cx);
+            return;
         }
+        // Autoplay Similar Tracks when queue finishes naturally
+        if !manual && self.settings.autoplay_similar && self.library.tracks.len() > 1 {
+            if let Some(sim) = self.pick_similar_track() {
+                self.queue.push_back(sim);
+                if let Some(next_idx) = self.queue.next(false) {
+                    self.start_track_index(next_idx, cx);
+                }
+            }
+        }
+    }
+
+    fn pick_similar_track(&self) -> Option<usize> {
+        let cur = self.current_track_index?;
+        let cur_track = self.library.tracks.get(cur)?;
+        let cur_genre = cur_track.genre.as_deref().unwrap_or("").to_ascii_lowercase();
+        let cur_artist = cur_track.artist.to_ascii_lowercase();
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as usize)
+            .unwrap_or(7);
+
+        let same_genre_or_artist: Vec<usize> = self
+            .library
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|&(i, t)| {
+                i != cur
+                    && ((!cur_genre.is_empty()
+                        && t.genre
+                            .as_deref()
+                            .map(|g| g.to_ascii_lowercase().contains(&cur_genre))
+                            .unwrap_or(false))
+                        || t.artist.to_ascii_lowercase() == cur_artist)
+            })
+            .map(|(i, _)| i)
+            .collect();
+
+        if !same_genre_or_artist.is_empty() {
+            return Some(same_genre_or_artist[seed % same_genre_or_artist.len()]);
+        }
+        let n = self.library.tracks.len();
+        let mut pick = seed % n;
+        if pick == cur {
+            pick = (pick + 1) % n;
+        }
+        Some(pick)
     }
 
     pub fn play_previous(&mut self, cx: &mut Context<Self>) {
@@ -1442,6 +2330,19 @@ impl LokalApp {
         }
     }
 
+    pub fn set_volume_clamped(&mut self, vol: f32, cx: &mut Context<Self>) {
+        let clamped = vol.clamp(0.0, self.settings.max_volume());
+        self.audio.set_volume(clamped);
+        self.snapshot = self.audio.snapshot();
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn adjust_volume_delta(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let next = (self.snapshot.volume + delta).clamp(0.0, self.settings.max_volume());
+        self.set_volume_clamped(next, cx);
+    }
+
     pub fn volume_from_click(&mut self, is_fullscreen: bool, x: Pixels, cx: &mut Context<Self>) {
         let slot = if is_fullscreen {
             &self.fs_vol_bounds
@@ -1449,11 +2350,46 @@ impl LokalApp {
             &self.vol_bounds
         };
         if let Some(r) = ratio_from_x(slot, x) {
-            self.audio.set_volume(r);
-            self.snapshot = self.audio.snapshot();
-            self.save_settings();
-            cx.notify();
+            let max_v = self.settings.max_volume();
+            self.set_volume_clamped(r * max_v, cx);
         }
+    }
+
+    pub fn toggle_replaygain(&mut self, cx: &mut Context<Self>) {
+        self.settings.replaygain_enabled = !self.settings.replaygain_enabled;
+        if self.settings.replaygain_enabled {
+            if let Some(track) = self.current_track() {
+                let rg_db = read_replaygain_db(Path::new(&track.file_path));
+                self.audio.set_replaygain_db(rg_db);
+                if let Some(db) = rg_db {
+                    self.toast(format!("ReplayGain ON ({db:+.1} dB on current track)"));
+                } else {
+                    self.toast("ReplayGain ON (no RG tag on current track)");
+                }
+            } else {
+                self.toast("ReplayGain ON");
+            }
+        } else {
+            self.audio.set_replaygain_db(None);
+            self.toast("ReplayGain OFF");
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn toggle_volume_boost(&mut self, cx: &mut Context<Self>) {
+        self.settings.volume_boost_enabled = !self.settings.volume_boost_enabled;
+        if !self.settings.volume_boost_enabled && self.snapshot.volume > 1.0 {
+            self.audio.set_volume(1.0);
+            self.snapshot = self.audio.snapshot();
+        }
+        self.save_settings();
+        self.toast(if self.settings.volume_boost_enabled {
+            "Volume Booster ON (up to 150%, soft-limited)"
+        } else {
+            "Volume Booster OFF (100% ceiling)"
+        });
+        cx.notify();
     }
 
     pub fn set_playback_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
@@ -1468,6 +2404,26 @@ impl LokalApp {
         self.settings.crossfade_secs = secs;
         self.audio.set_fade_secs(secs);
         self.save_settings();
+        cx.notify();
+    }
+
+    pub fn adjust_lyrics_offset(&mut self, delta_ms: i32, cx: &mut Context<Self>) {
+        self.settings.lyrics_offset_ms = (self.settings.lyrics_offset_ms + delta_ms).clamp(-5000, 5000);
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn reset_lyrics_offset(&mut self, cx: &mut Context<Self>) {
+        self.settings.lyrics_offset_ms = 0;
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn clear_lyrics_cache(&mut self, cx: &mut Context<Self>) {
+        match self.db.clear_lyrics_cache() {
+            Ok(n) => self.toast(format!("Cleared {n} cached lyrics entries")),
+            Err(e) => self.toast(format!("Failed to clear lyrics cache: {e}")),
+        }
         cx.notify();
     }
 
@@ -1500,11 +2456,22 @@ impl LokalApp {
         cx.notify();
     }
 
+    pub fn refresh_output_devices(&mut self, cx: &mut Context<Self>) {
+        self.output_devices = AudioEngine::list_output_devices();
+        self.sync_remote_devices();
+        self.toast(format!(
+            "Refreshed audio outputs ({} device(s) found)",
+            self.output_devices.len()
+        ));
+        cx.notify();
+    }
+
     pub fn select_output_device(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         match self.audio.set_output_device(name.clone()) {
             Ok(()) => {
                 self.settings.output_device = name.clone();
                 self.save_settings();
+                self.sync_remote_devices();
                 let label = name.unwrap_or_else(|| "System Default".to_string());
                 self.toast(format!("Audio output switched to {label}"));
             }
@@ -1531,6 +2498,7 @@ impl LokalApp {
         if matches!(self.page, NavPage::Liked) || self.quality_filter == QualityFilter::Liked {
             self.recompute_filtered_tracks();
         }
+        self.sync_remote_library();
         cx.notify();
     }
 
@@ -1565,6 +2533,8 @@ impl LokalApp {
                         .db
                         .save_cached_lyrics(&track.id, ltype, &raw, "Imported File");
                     self.current_lyrics = Some(doc);
+                    self.last_scrolled_lyric_line = None;
+                    self.sync_remote_queue_and_lyrics();
                     self.toast("Imported lyrics and saved to cache");
                 } else {
                     self.toast("Could not parse lyrics file");
@@ -1574,22 +2544,27 @@ impl LokalApp {
         cx.notify();
     }
 
-    pub fn begin_edit_tags(&mut self, cx: &mut Context<Self>) {
-        let Some(t) = self.current_track().cloned() else {
+    pub fn begin_edit_tags_for(&mut self, track_idx: usize, cx: &mut Context<Self>) {
+        let Some(t) = self.library.tracks.get(track_idx).cloned() else {
             return;
         };
+        self.inspector_open = true;
+        self.inspector_tab = InspectorTab::Details;
         self.editing_tags = true;
+        self.editing_tags_track_idx = Some(track_idx);
         self.tag_title = t.title;
         self.tag_artist = t.artist;
         self.tag_album = t.album;
         self.tag_genre = t.genre.unwrap_or_default();
         self.tag_year = t.year.map(|y| y.to_string()).unwrap_or_default();
         self.input_target = TextInputTarget::TagTitle;
+        self.text_selected_all = false;
         cx.notify();
     }
 
     pub fn save_edited_tags(&mut self, cx: &mut Context<Self>) {
-        let Some(track) = self.current_track().cloned() else {
+        let target_idx = self.editing_tags_track_idx.or(self.current_track_index);
+        let Some(track) = target_idx.and_then(|i| self.library.tracks.get(i)).cloned() else {
             return;
         };
         let edit = TagEdit {
@@ -1608,14 +2583,137 @@ impl LokalApp {
             cx.notify();
             return;
         }
-        let disk_res = write_audio_tags(std::path::Path::new(&track.file_path), &edit);
+        let disk_res = write_audio_tags(Path::new(&track.file_path), &edit);
         let _ = self.db.update_track_metadata(&track.id, &edit);
         self.reload_library_from_db();
         self.editing_tags = false;
+        self.editing_tags_track_idx = None;
         self.input_target = TextInputTarget::None;
         match disk_res {
             Ok(()) => self.toast("Saved metadata tags to audio file and lokal.db"),
             Err(e) => self.toast(format!("Updated DB (disk tag write skipped: {e})")),
+        }
+        cx.notify();
+    }
+
+    pub fn scan_duplicates(&mut self, cx: &mut Context<Self>) {
+        let mut counts: HashMap<String, (String, String, usize)> = HashMap::new();
+        for t in &self.library.tracks {
+            let key = format!(
+                "{}||{}",
+                t.title.trim().to_ascii_lowercase(),
+                t.artist.trim().to_ascii_lowercase()
+            );
+            let entry = counts
+                .entry(key)
+                .or_insert_with(|| (t.title.clone(), t.artist.clone(), 0));
+            entry.2 += 1;
+        }
+        let mut dups: Vec<DuplicateGroup> = counts
+            .into_values()
+            .filter(|(_, _, c)| *c > 1)
+            .map(|(title, artist, count)| DuplicateGroup {
+                title,
+                artist,
+                count,
+            })
+            .collect();
+        dups.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.title.cmp(&b.title)));
+        let groups_n = dups.len();
+        let extra_files: usize = dups.iter().map(|g| g.count - 1).sum();
+        self.duplicate_groups = dups;
+        self.duplicate_scan_ran = true;
+        if groups_n == 0 {
+            self.toast("No duplicate tracks found in your library!");
+        } else {
+            self.toast(format!(
+                "Found {groups_n} duplicate track group(s) ({extra_files} extra copy/copies)"
+            ));
+        }
+        cx.notify();
+    }
+
+    pub fn start_batch_lyrics_index(&mut self, cx: &mut Context<Self>) {
+        if self.batch_lyrics_progress.is_some() {
+            return;
+        }
+        let missing: Vec<Track> = self
+            .library
+            .tracks
+            .iter()
+            .filter(|t| self.db.get_cached_lyrics(&t.id).ok().flatten().is_none())
+            .take(100)
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            self.toast("All library tracks already have cached lyrics!");
+            cx.notify();
+            return;
+        }
+        let progress = Arc::new(BatchLyricsProgress::default());
+        progress.total.store(missing.len(), Ordering::Relaxed);
+        let prog_bg = Arc::clone(&progress);
+        let paths = self.db.paths.clone();
+        let (tx, rx) = mpsc::channel();
+        self.batch_lyrics_progress = Some(progress);
+        self.batch_lyrics_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let db_bg = LokalDb::open(paths).ok();
+            let mut fetched = 0usize;
+            let mut checked = 0usize;
+            for track in missing {
+                if let Some((doc, raw)) = fetch_online_lyrics(&track, LyricsProvider::Auto) {
+                    if let Some(ref db) = db_bg {
+                        let ltype = if doc.synced { "synced" } else { "plain" };
+                        let _ = db.save_cached_lyrics(&track.id, ltype, &raw, &doc.source);
+                    }
+                    fetched += 1;
+                    prog_bg.fetched.fetch_add(1, Ordering::Relaxed);
+                }
+                checked += 1;
+                prog_bg.checked.fetch_add(1, Ordering::Relaxed);
+            }
+            prog_bg.done.store(true, Ordering::Release);
+            let _ = tx.send((checked, fetched));
+        });
+        self.toast("Batch indexing missing lyrics in background…");
+        cx.notify();
+    }
+
+    pub fn export_history_json(&mut self, cx: &mut Context<Self>) {
+        if let Some(dest) = rfd::FileDialog::new()
+            .set_title("Export Listening History JSON")
+            .set_file_name("lokal-listening-history.json")
+            .add_filter("JSON", &["json"])
+            .save_file()
+        {
+            match self
+                .db
+                .export_play_history_json()
+                .and_then(|json| Ok(std::fs::write(&dest, json)?))
+            {
+                Ok(()) => self.toast(format!("Exported history to {}", dest.display())),
+                Err(e) => self.toast(format!("Export failed: {e}")),
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn backup_settings_json(&mut self, cx: &mut Context<Self>) {
+        if let Some(dest) = rfd::FileDialog::new()
+            .set_title("Backup Lokal Settings JSON")
+            .set_file_name("lokal-settings-backup.json")
+            .add_filter("JSON", &["json"])
+            .save_file()
+        {
+            match serde_json::to_string_pretty(&self.settings)
+                .map_err(anyhow::Error::from)
+                .and_then(|json| Ok(std::fs::write(&dest, json)?))
+            {
+                Ok(()) => self.toast(format!("Backed up settings to {}", dest.display())),
+                Err(e) => self.toast(format!("Backup failed: {e}")),
+            }
         }
         cx.notify();
     }
@@ -1728,6 +2826,7 @@ impl LokalApp {
             if self.page == NavPage::Playlist(playlist_id.to_string()) {
                 self.recompute_filtered_tracks();
             }
+            self.sync_remote_library();
         }
         cx.notify();
     }
@@ -1742,18 +2841,26 @@ impl LokalApp {
                 pl.track_ids.retain(|id| id != track_id);
             }
             self.recompute_filtered_tracks();
+            self.sync_remote_library();
             self.toast("Removed track from playlist");
         }
         cx.notify();
     }
 
-    pub fn delete_active_playlist(&mut self, cx: &mut Context<Self>) {
+    pub fn request_or_confirm_delete_playlist(&mut self, cx: &mut Context<Self>) {
         let NavPage::Playlist(ref pl_id) = self.page else {
             return;
         };
         let pl_id = pl_id.clone();
+        if self.confirm_delete_playlist_id.as_deref() != Some(pl_id.as_str()) {
+            self.confirm_delete_playlist_id = Some(pl_id);
+            cx.notify();
+            return;
+        }
+        self.confirm_delete_playlist_id = None;
         if self.db.delete_playlist(&pl_id).is_ok() {
             self.playlists.retain(|p| p.id != pl_id);
+            self.sync_remote_library();
             self.toast("Playlist deleted");
             self.navigate(NavPage::Library, cx);
         }
@@ -1808,6 +2915,7 @@ impl LokalApp {
                         pl.track_ids = matched_ids.clone();
                         let id = pl.id.clone();
                         self.playlists.insert(0, pl);
+                        self.sync_remote_library();
                         self.toast(format!(
                             "Imported \"{name}\" ({} matched tracks)",
                             matched_ids.len()
@@ -1835,7 +2943,7 @@ impl LokalApp {
                 return;
             }
         }
-        let demo_lrc = "[ti:Afterglow Engine Demo]\n[ar:Lokal Native Rust]\n[00:00.50]<00:00.50>Welcome <00:01.20>to <00:01.60>Lokal <00:02.20>Rust <00:02.90>1.0\n[00:04.50]<00:04.50>Native <00:05.10>Symphonia <00:05.90>decoding <00:06.70>at <00:07.10>24-bit / 48 kHz\n[00:08.50]<00:08.50>GPU-accelerated <00:09.60>GPUI <00:10.30>interface <00:11.00>with <00:11.40>zero <00:11.90>Chromium\n[00:13.00]<00:13.00>Try <00:13.50>the <00:13.90>10-band <00:14.60>EQ, <00:15.20>Spectral <00:15.80>Audit, <00:16.40>Radio, <00:17.00>and <00:17.40>Recap\n[00:18.00]<00:18.00>Press <00:18.60>F <00:19.00>Player, <00:19.80>L <00:20.20>Lyrics, <00:21.00>or <00:21.40>V <00:21.90>Visualizer\n";
+        let demo_lrc = "[ti:Afterglow Engine Demo]\n[ar:Lokal Native Rust]\n[00:00.50]<00:00.50>Welcome <00:01.20>to <00:01.60>Lokal <00:02.20>Rust <00:02.90>1.1\n[00:04.50]<00:04.50>Native <00:05.10>Symphonia <00:05.90>decoding <00:06.70>at <00:07.10>24-bit / 48 kHz\n[00:08.50]<00:08.50>GPU-accelerated <00:09.60>GPUI <00:10.30>interface <00:11.00>with <00:11.40>zero <00:11.90>Chromium\n[00:13.00]<00:13.00>Try <00:13.50>Lokal <00:13.90>Link <00:14.60>Handoff, <00:15.20>10-Band <00:15.80>EQ, <00:16.40>Radio, <00:17.00>and <00:17.40>Recap\n[00:18.00]<00:18.00>Press <00:18.60>F <00:19.00>Player, <00:19.80>L <00:20.20>Lyrics, <00:21.00>or <00:21.40>V <00:21.90>Visualizer\n";
         let _ = std::fs::write(&lrc_path, demo_lrc);
 
         if !self.music_folders.contains(&demo_dir) {
@@ -1849,6 +2957,7 @@ impl LokalApp {
                 let _ = self.db.upsert_scanned_tracks(&res.scanned);
             }
         }
+        invalidate_artwork_cache();
         self.reload_library_from_db();
         let target_str = wav_path.to_string_lossy().into_owned();
         if let Some(pos) = self
@@ -1876,6 +2985,7 @@ impl LokalApp {
         if let Ok(pl) = self.db.create_playlist(&name) {
             let id = pl.id.clone();
             self.playlists.insert(0, pl);
+            self.sync_remote_library();
             self.toast(format!("Created playlist \"{name}\""));
             self.navigate(NavPage::Playlist(id), cx);
         }
@@ -1898,6 +3008,8 @@ impl LokalApp {
         match self.input_target {
             TextInputTarget::None => None,
             TextInputTarget::GlobalSearch => Some(&mut self.search_query),
+            TextInputTarget::SettingsSearch => Some(&mut self.settings_search),
+            TextInputTarget::RemoteDeviceName => Some(&mut self.settings.remote_device_name),
             TextInputTarget::NewPlaylist => Some(&mut self.new_playlist_name),
             TextInputTarget::RadioSearch => Some(&mut self.radio_search),
             TextInputTarget::OnlineSearch => Some(&mut self.online_query),
@@ -1924,6 +3036,7 @@ impl LokalApp {
         // Ctrl+K / Cmd+K always focuses global search
         if (mods.control || mods.platform) && key == "k" {
             self.input_target = TextInputTarget::GlobalSearch;
+            self.text_selected_all = false;
             if matches!(
                 self.page,
                 NavPage::Home | NavPage::EngineEq | NavPage::AudioQuality | NavPage::Settings | NavPage::Recap
@@ -1932,6 +3045,14 @@ impl LokalApp {
                 self.recompute_filtered_tracks();
             }
             cx.notify();
+            return;
+        }
+
+        // Ctrl+, / Cmd+, opens Settings from anywhere
+        if (mods.control || mods.platform) && key == "," {
+            self.input_target = TextInputTarget::None;
+            self.text_selected_all = false;
+            self.navigate(NavPage::Settings, cx);
             return;
         }
 
@@ -1944,6 +3065,11 @@ impl LokalApp {
                         self.new_playlist_name.clear();
                     }
                     self.input_target = TextInputTarget::None;
+                    self.text_selected_all = false;
+                    cx.notify();
+                }
+                "a" if mods.control || mods.platform => {
+                    self.text_selected_all = true;
                     cx.notify();
                 }
                 "tab" if matches!(
@@ -1955,6 +3081,7 @@ impl LokalApp {
                         | TextInputTarget::TagYear
                 ) =>
                 {
+                    self.text_selected_all = false;
                     self.input_target = match target {
                         TextInputTarget::TagTitle => TextInputTarget::TagArtist,
                         TextInputTarget::TagArtist => TextInputTarget::TagAlbum,
@@ -1964,46 +3091,68 @@ impl LokalApp {
                     };
                     cx.notify();
                 }
-                "enter" => match target {
-                    TextInputTarget::NewPlaylist => self.commit_new_playlist(cx),
-                    TextInputTarget::RadioSearch => {
-                        self.input_target = TextInputTarget::None;
-                        self.radio_show_favorites = false;
-                        self.load_radio_stations(cx);
-                    }
-                    TextInputTarget::OnlineSearch => {
-                        self.input_target = TextInputTarget::None;
-                        self.run_online_search(cx);
-                    }
-                    TextInputTarget::PasteLink => self.download_pasted_link(cx),
-                    TextInputTarget::AddonManifestUrl => self.install_addon_from_input(cx),
-                    TextInputTarget::ListenBrainzToken => {
-                        self.input_target = TextInputTarget::None;
-                        self.save_settings();
-                        self.toast("ListenBrainz token saved");
-                        cx.notify();
-                    }
-                    TextInputTarget::TagTitle
-                    | TextInputTarget::TagArtist
-                    | TextInputTarget::TagAlbum
-                    | TextInputTarget::TagGenre
-                    | TextInputTarget::TagYear => self.save_edited_tags(cx),
-                    TextInputTarget::GlobalSearch => {
-                        self.input_target = TextInputTarget::None;
-                        if !matches!(
-                            self.page,
-                            NavPage::Library | NavPage::Liked | NavPage::Playlist(_) | NavPage::SmartPlaylist(_)
-                        ) {
-                            self.page = NavPage::Library;
-                            self.recompute_filtered_tracks();
+                "enter" => {
+                    self.text_selected_all = false;
+                    match target {
+                        TextInputTarget::NewPlaylist => self.commit_new_playlist(cx),
+                        TextInputTarget::RadioSearch => {
+                            self.input_target = TextInputTarget::None;
+                            self.radio_show_favorites = false;
+                            self.load_radio_stations(cx);
                         }
-                        cx.notify();
+                        TextInputTarget::OnlineSearch => {
+                            self.input_target = TextInputTarget::None;
+                            self.run_online_search(cx);
+                        }
+                        TextInputTarget::PasteLink => self.download_pasted_link(cx),
+                        TextInputTarget::AddonManifestUrl => self.install_addon_from_input(cx),
+                        TextInputTarget::ListenBrainzToken => {
+                            self.input_target = TextInputTarget::None;
+                            self.save_settings();
+                            self.toast("ListenBrainz token saved");
+                            cx.notify();
+                        }
+                        TextInputTarget::RemoteDeviceName => {
+                            self.input_target = TextInputTarget::None;
+                            if self.settings.remote_device_name.trim().is_empty() {
+                                self.settings.remote_device_name = "Lokal Desktop".into();
+                            }
+                            self.save_settings();
+                            self.sync_remote_config();
+                            self.toast("Device name updated");
+                            cx.notify();
+                        }
+                        TextInputTarget::SettingsSearch => {
+                            self.input_target = TextInputTarget::None;
+                            cx.notify();
+                        }
+                        TextInputTarget::TagTitle
+                        | TextInputTarget::TagArtist
+                        | TextInputTarget::TagAlbum
+                        | TextInputTarget::TagGenre
+                        | TextInputTarget::TagYear => self.save_edited_tags(cx),
+                        TextInputTarget::GlobalSearch => {
+                            self.input_target = TextInputTarget::None;
+                            if !matches!(
+                                self.page,
+                                NavPage::Library
+                                    | NavPage::Liked
+                                    | NavPage::Playlist(_)
+                                    | NavPage::SmartPlaylist(_)
+                            ) {
+                                self.page = NavPage::Library;
+                                self.recompute_filtered_tracks();
+                            }
+                            cx.notify();
+                        }
+                        TextInputTarget::None => {}
                     }
-                    TextInputTarget::None => {}
-                },
+                }
                 "backspace" => {
+                    let clear_all = self.text_selected_all || mods.control || mods.platform;
+                    self.text_selected_all = false;
                     if let Some(buf) = self.active_text_buffer_mut() {
-                        if mods.control || mods.platform {
+                        if clear_all {
                             buf.clear();
                         } else {
                             buf.pop();
@@ -2017,7 +3166,12 @@ impl LokalApp {
                 "v" if mods.control || mods.platform => {
                     if let Some(clip) = cx.read_from_clipboard().and_then(|item| item.text()) {
                         let clean: String = clip.chars().filter(|c| !c.is_control()).collect();
+                        let replace_all = self.text_selected_all;
+                        self.text_selected_all = false;
                         if let Some(buf) = self.active_text_buffer_mut() {
+                            if replace_all {
+                                buf.clear();
+                            }
                             buf.push_str(&clean);
                         }
                         if target == TextInputTarget::GlobalSearch {
@@ -2030,7 +3184,12 @@ impl LokalApp {
                     if !mods.control && !mods.platform {
                         if let Some(ref ch) = event.keystroke.key_char {
                             if !ch.chars().any(|c| c.is_control()) {
+                                let replace_all = self.text_selected_all;
+                                self.text_selected_all = false;
                                 if let Some(buf) = self.active_text_buffer_mut() {
+                                    if replace_all {
+                                        buf.clear();
+                                    }
                                     buf.push_str(ch);
                                 }
                                 if target == TextInputTarget::GlobalSearch {
@@ -2053,14 +3212,20 @@ impl LokalApp {
             "space" => self.toggle_play_pause(cx),
             "/" => {
                 self.input_target = TextInputTarget::GlobalSearch;
+                self.text_selected_all = false;
                 cx.notify();
             }
             "escape" => {
-                if self.fullscreen != FullscreenMode::None {
+                if self.context_menu.is_some() || self.show_devices_popover {
+                    self.context_menu = None;
+                    self.show_devices_popover = false;
+                    cx.notify();
+                } else if self.fullscreen != FullscreenMode::None {
                     self.fullscreen = FullscreenMode::None;
                     cx.notify();
                 } else if self.editing_tags {
                     self.editing_tags = false;
+                    self.editing_tags_track_idx = None;
                     cx.notify();
                 }
             }
@@ -2081,18 +3246,8 @@ impl LokalApp {
                     cx.notify();
                 }
             }
-            "up" => {
-                self.audio.set_volume((self.snapshot.volume + 0.05).min(1.0));
-                self.snapshot = self.audio.snapshot();
-                self.save_settings();
-                cx.notify();
-            }
-            "down" => {
-                self.audio.set_volume((self.snapshot.volume - 0.05).max(0.0));
-                self.snapshot = self.audio.snapshot();
-                self.save_settings();
-                cx.notify();
-            }
+            "up" => self.adjust_volume_delta(0.05, cx),
+            "down" => self.adjust_volume_delta(-0.05, cx),
             "m" => {
                 self.audio.toggle_mute();
                 self.snapshot = self.audio.snapshot();
@@ -2125,6 +3280,7 @@ impl LokalApp {
             "s" => {
                 self.queue.toggle_shuffle();
                 self.save_settings();
+                self.sync_remote_queue_and_lyrics();
                 cx.notify();
             }
             "r" => {
@@ -2146,6 +3302,17 @@ impl Render for LokalApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::views::render_root(self, window, cx)
     }
+}
+
+fn open_folder_in_os(dir: PathBuf) {
+    std::thread::spawn(move || {
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("open").arg(&dir).spawn();
+        #[cfg(target_os = "windows")]
+        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+        #[cfg(target_os = "linux")]
+        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    });
 }
 
 fn write_ambient_demo_wav(path: &PathBuf) -> std::io::Result<()> {
@@ -2196,8 +3363,11 @@ fn write_ambient_demo_wav(path: &PathBuf) -> std::io::Result<()> {
             let detune = 1.0 + (i as f64 - 1.5) * 0.0018;
             let phase_l = 2.0 * std::f64::consts::PI * freq * t;
             let phase_r = 2.0 * std::f64::consts::PI * (freq * detune) * t;
-            let harm = 0.65 * phase_l.sin() + 0.22 * (phase_l * 2.0).sin() + 0.08 * (phase_l * 3.0).sin();
-            let harm_r = 0.65 * phase_r.sin() + 0.22 * (phase_r * 2.0).sin() + 0.08 * (phase_r * 3.0).sin();
+            let harm =
+                0.65 * phase_l.sin() + 0.22 * (phase_l * 2.0).sin() + 0.08 * (phase_l * 3.0).sin();
+            let harm_r = 0.65 * phase_r.sin()
+                + 0.22 * (phase_r * 2.0).sin()
+                + 0.08 * (phase_r * 3.0).sin();
             l += harm;
             r += harm_r;
         }

@@ -101,6 +101,7 @@ impl DiscordRpc {
         station_name: Option<&str>,
         status: PlaybackStatus,
         position_secs: f64,
+        hide_when_paused: bool,
     ) {
         if !self.ensure_connected() {
             return;
@@ -109,8 +110,24 @@ impl DiscordRpc {
         let pid = std::process::id();
         let nonce = format!("lokal-{}", Utc::now().timestamp_millis());
 
-        let activity = if status != PlaybackStatus::Playing {
+        let activity = if status == PlaybackStatus::Stopped
+            || (status == PlaybackStatus::Paused && hide_when_paused)
+        {
             serde_json::Value::Null
+        } else if status == PlaybackStatus::Paused {
+            if let Some(t) = track {
+                json!({
+                    "type": 2,
+                    "details": truncate_discord(&t.title),
+                    "state": truncate_discord(&format!("Paused · {}", t.artist)),
+                    "assets": {
+                        "large_image": "lokal_music",
+                        "large_text": "Lokal Rust"
+                    }
+                })
+            } else {
+                serde_json::Value::Null
+            }
         } else if let Some(st) = station_name {
             json!({
                 "type": 2,
@@ -165,7 +182,7 @@ impl DiscordRpc {
 
     pub fn clear(&mut self) {
         if self.connected {
-            self.update_activity(None, None, PlaybackStatus::Stopped, 0.0);
+            self.update_activity(None, None, PlaybackStatus::Stopped, 0.0, true);
         }
     }
 }

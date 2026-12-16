@@ -1,4 +1,4 @@
-use crate::dsp::{SPECTRUM_BANDS, SpectrumAnalyzer, TenBandEq};
+use crate::dsp::{SPECTRUM_BANDS, SpectrumAnalyzer, TenBandEq, soft_limit_sample};
 use crate::model::{AudioPipelineInfo, PlaybackStatus};
 use anyhow::{Context, Result, anyhow};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -104,7 +104,7 @@ impl SharedPlaybackState {
     }
 
     fn volume(&self) -> f32 {
-        f32::from_bits(self.volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+        f32::from_bits(self.volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.5)
     }
 
     fn speed(&self) -> f32 {
@@ -637,7 +637,11 @@ impl AudioEngine {
                             }
                             let g = base_gain * env;
                             let (el, er) = eq.process_stereo(scratch[0], scratch[1]);
-                            ((el * g).clamp(-1.0, 1.0), (er * g).clamp(-1.0, 1.0))
+                            if g > 1.001 {
+                                (soft_limit_sample(el * g), soft_limit_sample(er * g))
+                            } else {
+                                ((el * g).clamp(-1.0, 1.0), (er * g).clamp(-1.0, 1.0))
+                            }
                         } else {
                             (0.0, 0.0)
                         };
@@ -729,7 +733,7 @@ impl AudioEngine {
     }
 
     pub fn set_volume(&self, volume: f32) {
-        let v = volume.clamp(0.0, 1.0);
+        let v = volume.clamp(0.0, 1.5);
         self.shared.volume_bits.store(v.to_bits(), Ordering::Relaxed);
         if v > 0.0 {
             self.shared.muted.store(false, Ordering::Relaxed);
@@ -935,5 +939,54 @@ fn convert_to_interleaved_f32(buffer: &GenericAudioBufferRef<'_>, output: &mut V
                 }
             }
         }
+    }
+}
+
+/// Reads `REPLAYGAIN_TRACK_GAIN` (falling back to `REPLAYGAIN_ALBUM_GAIN` or `R128_TRACK_GAIN`)
+/// from embedded audio tags via `lofty`. Returns gain in dB if found.
+pub fn read_replaygain_db(path: &Path) -> Option<f32> {
+    use lofty::file::TaggedFileExt;
+    use lofty::probe::Probe;
+    use lofty::tag::ItemKey;
+
+    let tagged = Probe::open(path).ok()?.guess_file_type().ok()?.read().ok()?;
+    let mut track_gain: Option<f32> = None;
+    let mut album_gain: Option<f32> = None;
+
+    for tag in tagged.tags() {
+        for item in tag.items() {
+            let Some(val) = item.value().text() else {
+                continue;
+            };
+            match item.key() {
+                ItemKey::ReplayGainTrackGain => {
+                    if let Some(db) = parse_gain_db(val) {
+                        track_gain = Some(db);
+                    }
+                }
+                ItemKey::ReplayGainAlbumGain => {
+                    if let Some(db) = parse_gain_db(val) {
+                        album_gain = Some(db);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    track_gain.or(album_gain)
+}
+
+fn parse_gain_db(raw: &str) -> Option<f32> {
+    let cleaned = raw
+        .trim()
+        .trim_end_matches("dB")
+        .trim_end_matches("db")
+        .trim_end_matches("DB")
+        .trim();
+    let db = cleaned.parse::<f32>().ok()?;
+    if db.is_finite() {
+        Some(db.clamp(-18.0, 12.0))
+    } else {
+        None
     }
 }

@@ -3,6 +3,7 @@
 mod app;
 mod extra_pages;
 mod pages;
+mod settings_page;
 mod theme;
 mod views;
 mod wave3_pages;

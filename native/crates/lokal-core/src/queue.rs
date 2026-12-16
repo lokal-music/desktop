@@ -68,14 +68,22 @@ impl PlayQueue {
         self.cursor
     }
 
-    pub fn jump_to_upcoming(&mut self, upcoming_offset: usize) -> Option<usize> {
-        let c = self.cursor?;
-        let target = c + 1 + upcoming_offset;
-        if target < self.active.len() {
-            self.cursor = Some(target);
+    pub fn active_items(&self) -> &[usize] {
+        &self.active
+    }
+
+    pub fn jump_to_index(&mut self, active_idx: usize) -> Option<usize> {
+        if active_idx < self.active.len() {
+            self.cursor = Some(active_idx);
             return self.current_track_index();
         }
         None
+    }
+
+    pub fn jump_to_upcoming(&mut self, upcoming_offset: usize) -> Option<usize> {
+        let c = self.cursor?;
+        let target = c + 1 + upcoming_offset;
+        self.jump_to_index(target)
     }
 
     pub fn push_next(&mut self, track_index: usize) {
@@ -90,6 +98,17 @@ impl PlayQueue {
         self.order.push(track_index);
     }
 
+    pub fn push_back(&mut self, track_index: usize) {
+        if self.active.is_empty() {
+            self.order.push(track_index);
+            self.active.push(track_index);
+            self.cursor = Some(0);
+            return;
+        }
+        self.active.push(track_index);
+        self.order.push(track_index);
+    }
+
     pub fn remove_upcoming(&mut self, upcoming_offset: usize) {
         if let Some(c) = self.cursor {
             let idx = c + 1 + upcoming_offset;
@@ -97,6 +116,52 @@ impl PlayQueue {
                 self.active.remove(idx);
             }
         }
+    }
+
+    pub fn remove_at(&mut self, active_idx: usize) -> bool {
+        if active_idx >= self.active.len() {
+            return false;
+        }
+        self.active.remove(active_idx);
+        if self.active.is_empty() {
+            self.cursor = None;
+        } else if let Some(c) = self.cursor {
+            if active_idx < c {
+                self.cursor = Some(c - 1);
+            } else if c >= self.active.len() {
+                self.cursor = Some(self.active.len() - 1);
+            }
+        }
+        true
+    }
+
+    pub fn move_upcoming(&mut self, from_offset: usize, to_offset: usize) -> bool {
+        let Some(c) = self.cursor else {
+            return false;
+        };
+        let from = c + 1 + from_offset;
+        let to = c + 1 + to_offset;
+        self.move_active(from, to)
+    }
+
+    pub fn move_active(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.active.len() || to >= self.active.len() || from == to {
+            return false;
+        }
+        let item = self.active.remove(from);
+        self.active.insert(to, item);
+        if let Some(c) = self.cursor {
+            self.cursor = Some(if c == from {
+                to
+            } else if from < c && to >= c {
+                c - 1
+            } else if from > c && to <= c {
+                c + 1
+            } else {
+                c
+            });
+        }
+        true
     }
 
     pub fn clear(&mut self) {

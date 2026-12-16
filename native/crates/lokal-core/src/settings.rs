@@ -12,6 +12,34 @@ fn default_download_format() -> DownloadFormat {
     DownloadFormat::Flac
 }
 
+fn default_true() -> bool {
+    true
+}
+
+pub fn default_device_name() -> String {
+    for var in ["HOSTNAME", "COMPUTERNAME", "USER", "USERNAME"] {
+        if let Ok(v) = std::env::var(var) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return format!("Lokal ({trimmed})");
+            }
+        }
+    }
+    "Lokal Desktop".to_string()
+}
+
+pub fn generate_pairing_pin() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(123456);
+    let mix = nanos
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let code = (mix >> 16) % 900_000 + 100_000;
+    format!("{code:06}")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RadioStation {
     pub id: String,
@@ -29,7 +57,18 @@ pub struct RadioStation {
 #[serde(default)]
 pub struct AppSettings {
     pub theme: String,
+    /// Optional accent swatch override ("lime", "violet", "cyan", "coral", "emerald", "rose", "amber").
+    pub accent_override: Option<String>,
+    #[serde(default = "default_true")]
+    pub dynamic_backdrop: bool,
+    #[serde(default = "default_true")]
+    pub show_home_greeting: bool,
+    pub compact_density: bool,
+    /// Opt-in performance telemetry chip in top bar (default false for clean consumer look).
+    pub show_telemetry: bool,
+
     pub volume: f32,
+    pub volume_boost_enabled: bool,
     pub shuffle: bool,
     pub repeat: String,
     pub eq_enabled: bool,
@@ -37,21 +76,43 @@ pub struct AppSettings {
     pub playback_speed: f32,
     pub crossfade_secs: f32,
     pub replaygain_enabled: bool,
+    pub autoplay_similar: bool,
+
+    #[serde(default = "default_true")]
     pub auto_fetch_lyrics: bool,
+    #[serde(default = "default_true")]
+    pub word_by_word_lyrics: bool,
+    pub lyrics_offset_ms: i32,
+
+    #[serde(default = "default_true")]
     pub watch_folders: bool,
+    #[serde(default = "default_true")]
     pub inspector_open: bool,
     pub output_device: Option<String>,
+
     /// Opt-in ListenBrainz scrobbling (disabled by default; user provides own token).
     pub listenbrainz_enabled: bool,
     pub listenbrainz_token: String,
     /// Opt-in Discord Rich Presence (disabled by default).
     pub discord_rpc_enabled: bool,
-    /// Opt-in Phone Remote LAN HTTP server.
+    #[serde(default = "default_true")]
+    pub discord_hide_when_paused: bool,
+
+    /// Opt-in Lokal Link v2 / Phone Remote LAN server.
     pub remote_server_enabled: bool,
     #[serde(default = "default_remote_port")]
     pub remote_port: u16,
+    #[serde(default = "default_device_name")]
+    pub remote_device_name: String,
+    pub remote_require_pin: bool,
+    #[serde(default = "generate_pairing_pin")]
+    pub remote_pin: String,
+
     #[serde(default = "default_download_format")]
     pub download_format: DownloadFormat,
+    pub download_folder: Option<String>,
+    pub min_track_duration_secs: u32,
+
     /// User-installed Eclipse Music / Lokal protocol addons.
     pub installed_addons: Vec<InstalledAddon>,
     pub favorite_stations: Vec<RadioStation>,
@@ -61,7 +122,13 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: "dark".to_string(),
+            accent_override: None,
+            dynamic_backdrop: true,
+            show_home_greeting: true,
+            compact_density: false,
+            show_telemetry: false,
             volume: 0.85,
+            volume_boost_enabled: false,
             shuffle: false,
             repeat: "off".to_string(),
             eq_enabled: false,
@@ -69,16 +136,25 @@ impl Default for AppSettings {
             playback_speed: 1.0,
             crossfade_secs: 0.0,
             replaygain_enabled: false,
+            autoplay_similar: false,
             auto_fetch_lyrics: true,
+            word_by_word_lyrics: true,
+            lyrics_offset_ms: 0,
             watch_folders: true,
             inspector_open: true,
             output_device: None,
             listenbrainz_enabled: false,
             listenbrainz_token: String::new(),
             discord_rpc_enabled: false,
+            discord_hide_when_paused: true,
             remote_server_enabled: false,
             remote_port: DEFAULT_REMOTE_PORT,
+            remote_device_name: default_device_name(),
+            remote_require_pin: false,
+            remote_pin: generate_pairing_pin(),
             download_format: DownloadFormat::Flac,
+            download_folder: None,
+            min_track_duration_secs: 0,
             installed_addons: Vec::new(),
             favorite_stations: Vec::new(),
         }
@@ -102,9 +178,17 @@ impl AppSettings {
                 }
             }
         }
-        s.volume = s.volume.clamp(0.0, 1.0);
+        let max_vol = if s.volume_boost_enabled { 1.5 } else { 1.0 };
+        s.volume = s.volume.clamp(0.0, max_vol);
         s.playback_speed = s.playback_speed.clamp(0.5, 2.0);
         s.crossfade_secs = s.crossfade_secs.clamp(0.0, 12.0);
+        s.lyrics_offset_ms = s.lyrics_offset_ms.clamp(-5000, 5000);
+        if s.remote_device_name.trim().is_empty() {
+            s.remote_device_name = default_device_name();
+        }
+        if s.remote_pin.len() != 6 || !s.remote_pin.chars().all(|c| c.is_ascii_digit()) {
+            s.remote_pin = generate_pairing_pin();
+        }
         s
     }
 
@@ -112,6 +196,10 @@ impl AppSettings {
         if let Ok(json) = serde_json::to_string(self) {
             let _ = db.set_setting(Self::DB_KEY, &json);
         }
+    }
+
+    pub fn max_volume(&self) -> f32 {
+        if self.volume_boost_enabled { 1.5 } else { 1.0 }
     }
 
     pub fn repeat_mode(&self) -> RepeatMode {

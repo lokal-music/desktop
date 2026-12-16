@@ -15,7 +15,7 @@ use lokal_core::model::{PlaybackStatus, QualityTier, format_duration};
 use std::sync::atomic::Ordering;
 
 pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<LokalApp>) -> AnyElement {
-    let p = app.theme.palette();
+    let p = app.palette();
     let hour = chrono::Local::now().hour();
     let greeting = if hour < 12 {
         "Good morning"
@@ -46,70 +46,72 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
         .flex_col()
         .gap(px(22.0));
 
-    // Greeting Header
-    content = content.child(
-        div()
-            .flex()
-            .flex_row()
-            .items_end()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(30.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(p.text)
-                            .child(greeting),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(p.muted)
-                            .child("Your music, mixes, listening history, and native Rust audio engine"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .id("home-add-folder")
-                            .px(px(14.0))
-                            .py(px(8.0))
-                            .rounded(px(10.0))
-                            .bg(p.surface2)
-                            .border_1()
-                            .border_color(p.border)
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(p.surface3))
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_and_scan_folder(cx)))
-                            .child("+ Add Music Folder"),
-                    )
-                    .child(
-                        div()
-                            .id("home-shuffle-all")
-                            .px(px(16.0))
-                            .py(px(8.0))
-                            .rounded(px(10.0))
-                            .bg(p.accent)
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(p.accent_fg)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.shuffle_all(cx)))
-                            .child("▶ Shuffle All"),
-                    ),
-            ),
-    );
+    // Greeting Header (respects settings.show_home_greeting)
+    if app.settings.show_home_greeting {
+        content = content.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_end()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(30.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.text)
+                                .child(greeting),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(p.muted)
+                                .child("Your music, mixes, listening history, and native Rust audio engine"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("home-add-folder")
+                                .px(px(14.0))
+                                .py(px(8.0))
+                                .rounded(px(10.0))
+                                .bg(p.surface2)
+                                .border_1()
+                                .border_color(p.border)
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.surface3))
+                                .on_click(cx.listener(|this, _, _, cx| this.pick_and_scan_folder(cx)))
+                                .child("+ Add Music Folder"),
+                        )
+                        .child(
+                            div()
+                                .id("home-shuffle-all")
+                                .px(px(16.0))
+                                .py(px(8.0))
+                                .rounded(px(10.0))
+                                .bg(p.accent)
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.accent_fg)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| this.shuffle_all(cx)))
+                                .child("▶ Shuffle All"),
+                        ),
+                ),
+        );
+    }
 
     // Sub-tab pill bar (faithful to home.webp: LOCAL | MIXES | HISTORY)
     content = content.child(
@@ -403,7 +405,7 @@ pub fn render_track_list_page(
     _window: &mut Window,
     cx: &mut Context<LokalApp>,
 ) -> AnyElement {
-    let p = app.theme.palette();
+    let p = app.palette();
     let count = app.filtered_tracks.len();
     let sort_label = app.sort_order.label();
 
@@ -702,7 +704,15 @@ pub fn render_track_list_page(
     }
 
     // Track count + PLAY ALL + Playlist Export/Delete bar
-    let is_user_playlist = matches!(app.page, NavPage::Playlist(_));
+    let active_pl_id = match &app.page {
+        NavPage::Playlist(id) => Some(id.clone()),
+        _ => None,
+    };
+    let confirming_delete = active_pl_id
+        .as_deref()
+        .zip(app.confirm_delete_playlist_id.as_deref())
+        .map(|(a, b)| a == b)
+        .unwrap_or(false);
     let mut action_bar = div()
         .flex()
         .flex_row()
@@ -719,16 +729,51 @@ pub fn render_track_list_page(
                 .child("↑ Export M3U8"),
         );
 
-    if is_user_playlist {
+    if active_pl_id.is_some() {
         action_bar = action_bar.child(
             div()
                 .id("delete-pl-btn")
+                .px(px(if confirming_delete { 9.0 } else { 0.0 }))
+                .py(px(if confirming_delete { 3.0 } else { 0.0 }))
+                .rounded(px(6.0))
+                .bg(if confirming_delete {
+                    p.red
+                } else {
+                    rgba(0x00000000)
+                })
                 .text_size(px(11.5))
-                .text_color(p.red)
+                .font_weight(if confirming_delete {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if confirming_delete {
+                    gpui::rgb(0xffffff)
+                } else {
+                    p.red
+                })
                 .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| this.delete_active_playlist(cx)))
-                .child("Delete Playlist"),
+                .on_click(cx.listener(|this, _, _, cx| this.request_or_confirm_delete_playlist(cx)))
+                .child(if confirming_delete {
+                    "Confirm Delete?"
+                } else {
+                    "Delete Playlist"
+                }),
         );
+        if confirming_delete {
+            action_bar = action_bar.child(
+                div()
+                    .id("cancel-delete-pl-btn")
+                    .text_size(px(11.5))
+                    .text_color(p.muted)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm_delete_playlist_id = None;
+                        cx.notify();
+                    }))
+                    .child("Cancel"),
+            );
+        }
     }
 
     action_bar = action_bar.child(
@@ -755,7 +800,7 @@ pub fn render_track_list_page(
                 div()
                     .text_size(px(12.0))
                     .text_color(p.muted)
-                    .child(format!("{count} tracks · Virtualized GPU uniform_list")),
+                    .child(format!("{count} tracks")),
             )
             .child(action_bar),
     );
@@ -781,17 +826,19 @@ pub fn render_track_list_page(
             .child(div().w(px(114.0)).child("FORMAT"))
             .child(div().w(px(86.0)).child("QUALITY"))
             .child(div().w(px(54.0)).text_right().child("TIME"))
-            .child(div().w(px(68.0))),
+            .child(div().w(px(96.0))),
     );
 
-    // Virtualized 165 Hz uniform_list — renders ONLY the visible rows!
     let view_entity = cx.entity().clone();
     let list_el = uniform_list("library-uniform-list", count, move |range, _window, cx| {
         let app_ref = view_entity.read(cx);
-        let p = app_ref.theme.palette();
+        let p = app_ref.palette();
         let current_idx = app_ref.current_track_index;
         let is_playing = app_ref.snapshot.status == PlaybackStatus::Playing;
         let in_user_pl = matches!(app_ref.page, NavPage::Playlist(_));
+        let compact = app_ref.settings.compact_density;
+        let row_h = if compact { 44.0 } else { 54.0 };
+        let art_sz = if compact { 32.0 } else { 38.0 };
         let mut rows = Vec::with_capacity(range.len());
 
         for row_pos in range {
@@ -817,16 +864,25 @@ pub fn render_track_list_page(
             let ent_like = view_entity.clone();
             let ent_q = view_entity.clone();
             let ent_rm = view_entity.clone();
+            let ent_ctx_r = view_entity.clone();
+            let ent_ctx_btn = view_entity.clone();
 
             let mut row = div()
                 .id(("track-row", row_pos))
-                .h(px(54.0))
+                .h(px(row_h))
                 .w_full()
                 .px(px(10.0))
                 .rounded(px(9.0))
                 .bg(if is_current { p.accent_dim } else { rgba(0x00000000) })
                 .hover(move |s| s.bg(if is_current { p.accent_dim } else { p.surface2 }))
                 .cursor_pointer()
+                .on_mouse_down(MouseButton::Right, move |ev: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let pos = ev.position;
+                    ent_ctx_r.update(cx, |this, cx| {
+                        this.open_context_menu(track_idx, Some(row_pos), pos, cx);
+                    });
+                })
                 .on_click(move |_, _, cx| {
                     ent_play.update(cx, |this, cx| {
                         let list = this.filtered_tracks.clone();
@@ -841,7 +897,11 @@ pub fn render_track_list_page(
                     div()
                         .w(px(34.0))
                         .text_size(px(12.0))
-                        .font_weight(if is_current { FontWeight::BOLD } else { FontWeight::NORMAL })
+                        .font_weight(if is_current {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
                         .text_color(if is_current { p.accent } else { p.muted })
                         .child(if is_current && is_playing {
                             "▶".to_string()
@@ -857,7 +917,7 @@ pub fn render_track_list_page(
                         .flex_row()
                         .items_center()
                         .gap(px(10.0))
-                        .child(artwork_box(art.as_deref(), 38.0, 6.0, tint, p))
+                        .child(artwork_box(art.as_deref(), art_sz, 6.0, tint, p))
                         .child(
                             div()
                                 .flex_1()
@@ -947,6 +1007,27 @@ pub fn render_track_list_page(
                             });
                         })
                         .child(if liked { "♥" } else { "♡" }),
+                )
+                .child(
+                    div()
+                        .id(("more-btn", row_pos))
+                        .w(px(24.0))
+                        .h(px(28.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(14.0))
+                        .text_color(p.muted2)
+                        .hover(move |s| s.bg(p.surface3).text_color(p.text))
+                        .on_mouse_down(MouseButton::Left, move |ev: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let pos = ev.position;
+                            ent_ctx_btn.update(cx, |this, cx| {
+                                this.open_context_menu(track_idx, Some(row_pos), pos, cx);
+                            });
+                        })
+                        .child("⋯"),
                 );
 
             if in_user_pl {
@@ -984,7 +1065,7 @@ pub fn render_track_list_page(
 }
 
 pub fn render_albums(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<LokalApp>) -> AnyElement {
-    let p = app.theme.palette();
+    let p = app.palette();
     let mut grid = div().flex().flex_row().flex_wrap().gap(px(16.0));
     let q = app.search_query.to_ascii_lowercase();
 
@@ -1068,7 +1149,7 @@ pub fn render_albums(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<
 }
 
 pub fn render_artists(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<LokalApp>) -> AnyElement {
-    let p = app.theme.palette();
+    let p = app.palette();
     let mut grid = div().flex().flex_row().flex_wrap().gap(px(16.0));
     let q = app.search_query.to_ascii_lowercase();
 
@@ -1148,7 +1229,7 @@ pub fn render_artists(app: &mut LokalApp, _window: &mut Window, cx: &mut Context
 }
 
 pub fn render_quality_audit(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<LokalApp>) -> AnyElement {
-    let p = app.theme.palette();
+    let p = app.palette();
     let s = app.library.stats.clone();
     let total = s.total_tracks.max(1);
 
@@ -1269,7 +1350,7 @@ pub fn render_quality_audit(app: &mut LokalApp, _window: &mut Window, cx: &mut C
 }
 
 pub fn render_engine_eq(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<LokalApp>) -> AnyElement {
-    let p = app.theme.palette();
+    let p = app.palette();
     let pipe = app.snapshot.pipeline.clone();
 
     // 10-Band Interactive Graphic EQ
@@ -1318,6 +1399,8 @@ pub fn render_engine_eq(app: &mut LokalApp, _window: &mut Window, cx: &mut Conte
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.dragging_eq_band = Some(band);
                                 this.eq_band_from_click(band, ev.position.y, cx);
                             }),
                         )
@@ -1619,7 +1702,33 @@ pub fn render_engine_eq(app: &mut LokalApp, _window: &mut Window, cx: &mut Conte
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(section_label("AUDIO OUTPUT DEVICES (CPAL)", p))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(section_label("AUDIO OUTPUT DEVICES (CPAL)", p))
+                        .child(
+                            div()
+                                .id("engine-refresh-devices")
+                                .px(px(11.0))
+                                .py(px(4.0))
+                                .rounded(px(8.0))
+                                .bg(p.surface2)
+                                .border_1()
+                                .border_color(p.border)
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.surface3))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.refresh_output_devices(cx);
+                                }))
+                                .child("↻ Refresh Devices"),
+                        ),
+                )
                 .child(devices_col),
         )
         .into_any_element()
@@ -1654,7 +1763,7 @@ fn render_empty_onboarding(
                 .text_size(px(10.5))
                 .font_weight(FontWeight::BOLD)
                 .text_color(p.accent_fg)
-                .child("LOKAL v2 RUST + GPUI ALPHA"),
+                .child(format!("LOKAL RUST {}", env!("CARGO_PKG_VERSION"))),
         )
         .child(
             div()
