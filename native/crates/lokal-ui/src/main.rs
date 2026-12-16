@@ -3,6 +3,7 @@ mod extra_pages;
 mod pages;
 mod theme;
 mod views;
+mod wave3_pages;
 mod widgets;
 
 use crate::app::{LokalApp, StartupPayload};

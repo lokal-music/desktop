@@ -1,6 +1,16 @@
 use crate::db::LokalDb;
 use crate::model::RepeatMode;
+use crate::online::{DownloadFormat, InstalledAddon};
+use crate::remote_server::DEFAULT_REMOTE_PORT;
 use serde::{Deserialize, Serialize};
+
+fn default_remote_port() -> u16 {
+    DEFAULT_REMOTE_PORT
+}
+
+fn default_download_format() -> DownloadFormat {
+    DownloadFormat::Flac
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RadioStation {
@@ -16,6 +26,7 @@ pub struct RadioStation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub theme: String,
     pub volume: f32,
@@ -33,6 +44,16 @@ pub struct AppSettings {
     /// Opt-in ListenBrainz scrobbling (disabled by default; user provides own token).
     pub listenbrainz_enabled: bool,
     pub listenbrainz_token: String,
+    /// Opt-in Discord Rich Presence (disabled by default).
+    pub discord_rpc_enabled: bool,
+    /// Opt-in Phone Remote LAN HTTP server.
+    pub remote_server_enabled: bool,
+    #[serde(default = "default_remote_port")]
+    pub remote_port: u16,
+    #[serde(default = "default_download_format")]
+    pub download_format: DownloadFormat,
+    /// User-installed Eclipse Music / Lokal protocol addons.
+    pub installed_addons: Vec<InstalledAddon>,
     pub favorite_stations: Vec<RadioStation>,
 }
 
@@ -54,6 +75,11 @@ impl Default for AppSettings {
             output_device: None,
             listenbrainz_enabled: false,
             listenbrainz_token: String::new(),
+            discord_rpc_enabled: false,
+            remote_server_enabled: false,
+            remote_port: DEFAULT_REMOTE_PORT,
+            download_format: DownloadFormat::Flac,
+            installed_addons: Vec::new(),
             favorite_stations: Vec::new(),
         }
     }

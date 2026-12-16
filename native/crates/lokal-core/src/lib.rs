@@ -1,15 +1,19 @@
 pub mod artwork;
 pub mod audio;
+pub mod cast;
 pub mod db;
+pub mod discord;
 pub mod dsp;
 pub mod library;
 pub mod lyrics;
 pub mod media_keys;
 pub mod model;
+pub mod online;
 pub mod playlists;
 pub mod queue;
 pub mod radio;
 pub mod recap;
+pub mod remote_server;
 pub mod scanner;
 pub mod scrobble;
 pub mod settings;
@@ -324,5 +328,44 @@ mod tests {
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(hits, vec![42_123]);
         assert!(ms < 250.0, "50k search should stay fast, took {ms:.2} ms");
+    }
+
+    #[test]
+    fn remote_server_http_roundtrip_and_upnp_parser() {
+        let mut srv = remote_server::RemoteServer::start(0).expect("start ephemeral remote server");
+        srv.update_state(remote_server::RemoteStateSnapshot {
+            playing: true,
+            title: "Afterglow Drive".into(),
+            artist: "Neon Harbor".into(),
+            album: "Afterglow".into(),
+            quality: "HI-RES".into(),
+            duration_secs: 210.0,
+            volume: 0.9,
+            ..Default::default()
+        });
+
+        let port = srv.port();
+        let state_url = format!("http://127.0.0.1:{port}/api/state");
+        let cmd_url = format!("http://127.0.0.1:{port}/api/command");
+
+        let mut resp = ureq::get(&state_url).call().expect("GET /api/state ok");
+        let body: serde_json::Value = resp.body_mut().read_json().expect("valid JSON");
+        assert_eq!(body["title"], "Afterglow Drive");
+        assert_eq!(body["playing"], true);
+
+        let _ = ureq::post(&cmd_url)
+            .send_json(serde_json::json!({"cmd": "next"}))
+            .expect("POST /api/command ok");
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let cmds = srv.poll_commands();
+        assert_eq!(cmds.len(), 1);
+        assert!(matches!(cmds[0], remote_server::RemoteCommand::Next));
+        srv.stop();
+
+        let sample_xml = r#"<root><device><friendlyName>Living Room WiiM</friendlyName><serviceList><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/upnp/control/rendertransport1</controlURL></service></serviceList></device></root>"#;
+        let dev = cast::parse_upnp_device("http://192.168.1.42:49152/desc.xml", sample_xml)
+            .expect("should parse UPnP renderer");
+        assert_eq!(dev.name, "Living Room WiiM");
+        assert_eq!(dev.control_url, "http://192.168.1.42:49152/upnp/control/rendertransport1");
     }
 }

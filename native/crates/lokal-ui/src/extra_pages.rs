@@ -722,10 +722,11 @@ pub fn render_radio(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<L
 
 pub fn render_settings(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<LokalApp>) -> AnyElement {
     let p = app.theme.palette();
-    let tabs: [(&'static str, SettingsTab); 5] = [
+    let tabs: [(&'static str, SettingsTab); 6] = [
         ("Appearance", SettingsTab::Appearance),
         ("Library", SettingsTab::Library),
         ("Playback", SettingsTab::Playback),
+        ("Addons", SettingsTab::Addons),
         ("Integrations", SettingsTab::Integrations),
         ("Shortcuts", SettingsTab::Shortcuts),
     ];
@@ -973,8 +974,148 @@ pub fn render_settings(app: &mut LokalApp, _window: &mut Window, cx: &mut Contex
                 );
             settings_card("PLAYBACK & LYRICS", "All playback preferences persist automatically in lokal.db.", content.into_any_element(), p)
         }
+        SettingsTab::Addons => {
+            let input_focused = app.input_target == TextInputTarget::AddonManifestUrl;
+            let input_text = if app.addon_manifest_input.is_empty() {
+                if input_focused {
+                    "Paste https://.../manifest.json (Ctrl+V) + Enter|".into()
+                } else {
+                    "Paste Eclipse Music / Lokal addon manifest URL…".into()
+                }
+            } else if input_focused {
+                format!("{}|", app.addon_manifest_input)
+            } else {
+                app.addon_manifest_input.clone()
+            };
+
+            let mut installed_col = div().flex().flex_col().gap(px(8.0));
+            if app.settings.installed_addons.is_empty() {
+                installed_col = installed_col.child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.muted)
+                        .child("No addons installed. Lokal ships no third-party addons by default."),
+                );
+            } else {
+                for (idx, a) in app.settings.installed_addons.iter().enumerate() {
+                    installed_col = installed_col.child(
+                        div()
+                            .id(("addon-row", idx))
+                            .px(px(12.0))
+                            .py(px(9.0))
+                            .rounded(px(10.0))
+                            .bg(p.surface2)
+                            .border_1()
+                            .border_color(p.border)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .child(format!("{} (v{})", a.name, a.version)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(p.muted)
+                                            .child(a.base_url.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(("rm-addon", idx))
+                                    .text_size(px(11.5))
+                                    .text_color(p.red)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_addon(idx, cx);
+                                    }))
+                                    .child("Remove"),
+                            ),
+                    );
+                }
+            }
+
+            let content = div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("addon-url-input")
+                                .flex_1()
+                                .h(px(36.0))
+                                .px(px(12.0))
+                                .rounded(px(9.0))
+                                .bg(p.surface2)
+                                .border_1()
+                                .border_color(if input_focused { p.accent } else { p.border })
+                                .flex()
+                                .items_center()
+                                .cursor_text()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.input_target = TextInputTarget::AddonManifestUrl;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(if app.addon_manifest_input.is_empty() {
+                                            p.muted
+                                        } else {
+                                            p.text
+                                        })
+                                        .truncate()
+                                        .child(input_text),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("install-addon-btn")
+                                .px(px(16.0))
+                                .h(px(36.0))
+                                .rounded(px(9.0))
+                                .bg(p.accent)
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.accent_fg)
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.install_addon_from_input(cx);
+                                }))
+                                .child("Install Addon"),
+                        ),
+                )
+                .child(installed_col);
+
+            settings_card(
+                "ECLIPSE / LOKAL PROTOCOL ADDONS",
+                "Add compatible online source manifests (/manifest.json, /search, /stream) to search and stream from the Online page.",
+                content.into_any_element(),
+                p,
+            )
+        }
         SettingsTab::Integrations => {
             let lb_on = app.settings.listenbrainz_enabled;
+            let discord_on = app.settings.discord_rpc_enabled;
+            let discord_connected = app.discord_rpc.is_connected();
             let editing_tok = app.input_target == TextInputTarget::ListenBrainzToken;
             let tok_display = if app.settings.listenbrainz_token.is_empty() {
                 if editing_tok {
@@ -993,6 +1134,50 @@ pub fn render_settings(app: &mut LokalApp, _window: &mut Window, cx: &mut Contex
                 .flex()
                 .flex_col()
                 .gap(px(14.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .id("discord-rpc-toggle")
+                                .px(px(14.0))
+                                .py(px(8.0))
+                                .rounded(px(9.0))
+                                .bg(if discord_on { p.accent } else { p.surface2 })
+                                .border_1()
+                                .border_color(if discord_on { p.accent } else { p.border })
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(if discord_on { p.accent_fg } else { p.text })
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.settings.discord_rpc_enabled = !this.settings.discord_rpc_enabled;
+                                    this.save_settings();
+                                    this.sync_discord();
+                                    cx.notify();
+                                }))
+                                .child(if discord_on {
+                                    "Discord Rich Presence: ON"
+                                } else {
+                                    "Discord Rich Presence: OFF"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(if discord_connected { p.green } else { p.muted })
+                                .child(if !discord_on {
+                                    "Pure-Rust local Discord IPC (opt-in)"
+                                } else if discord_connected {
+                                    "● Connected to Discord IPC"
+                                } else {
+                                    "Waiting for Discord desktop client…"
+                                }),
+                        ),
+                )
                 .child(
                     div()
                         .flex()
@@ -1070,7 +1255,7 @@ pub fn render_settings(app: &mut LokalApp, _window: &mut Window, cx: &mut Contex
                                 .child("↓ Import M3U / M3U8 Playlist"),
                         ),
                 );
-            settings_card("OPT-IN INTEGRATIONS & PLAYLIST IMPORT", "Online scrobbling is strictly opt-in and never sends data unless enabled with your token.", content.into_any_element(), p)
+            settings_card("OPT-IN INTEGRATIONS & PLAYLIST IMPORT", "Online scrobbling and Discord Rich Presence are strictly opt-in and never transmit data unless enabled.", content.into_any_element(), p)
         }
         SettingsTab::Shortcuts => {
             let rows = [

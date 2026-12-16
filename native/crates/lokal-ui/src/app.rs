@@ -6,16 +6,25 @@ use gpui::{
 };
 use lokal_core::artwork::ArtworkPipeline;
 use lokal_core::audio::{AudioDeviceInfo, AudioEngine, AudioSnapshot};
+use lokal_core::cast::{CastDevice, cast_url_to_renderer, discover_upnp_renderers, stop_renderer};
 use lokal_core::db::{LokalDb, LokalPaths};
+use lokal_core::discord::DiscordRpc;
 use lokal_core::dsp::EqPreset;
 use lokal_core::library::{LibraryIndex, QualityFilter, SortOrder};
 use lokal_core::lyrics::{LyricsProvider, fetch_online_lyrics, load_local_lyrics, parse_lyrics};
 use lokal_core::media_keys::{MediaCommand, OsMediaControls};
 use lokal_core::model::{LyricsDocument, PlaybackStatus, Playlist, RgbColor, Track};
+use lokal_core::online::{
+    DownloadJob, DownloadStatus, InstalledAddon, OnlineSource, OnlineTrack, download_online_track,
+    download_url_ytdlp, fetch_addon_manifest, resolve_stream_url, search_online, ytdlp_available,
+};
 use lokal_core::playlists::{SmartPlaylistKind, export_m3u8, import_m3u_matching};
 use lokal_core::queue::PlayQueue;
 use lokal_core::radio::{RADIO_GENRES, fetch_stations};
 use lokal_core::recap::{PlayHistoryRow, RecapPeriod, RecapReport, build_recap};
+use lokal_core::remote_server::{
+    RemoteCommand, RemoteServer, RemoteStateSnapshot, RemoteTrackSummary,
+};
 use lokal_core::scanner::{ScanProgress, ScanResult, scan_folders};
 use lokal_core::scrobble::submit_listenbrainz;
 use lokal_core::settings::{AppSettings, RadioStation};
@@ -37,6 +46,7 @@ const EMBEDDED_LOGO_PNG: &[u8] = include_bytes!("../../../../public/lokal-icon-s
 pub enum NavPage {
     Home,
     Library,
+    Online,
     Recap,
     Albums,
     AlbumDetail(usize),
@@ -45,6 +55,7 @@ pub enum NavPage {
     Genres,
     GenreDetail(usize),
     Radio,
+    CastRemote,
     Liked,
     SmartPlaylist(SmartPlaylistKind),
     Playlist(String),
@@ -65,6 +76,7 @@ pub enum SettingsTab {
     Appearance,
     Library,
     Playback,
+    Addons,
     Integrations,
     Shortcuts,
 }
@@ -85,11 +97,40 @@ pub enum FullscreenMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisualizerStyle {
+    SpectrumBars,
+    MirroredWaves,
+    OrbitalPulse,
+    PrismMatrix,
+}
+
+impl VisualizerStyle {
+    pub const ALL: [Self; 4] = [
+        Self::SpectrumBars,
+        Self::MirroredWaves,
+        Self::OrbitalPulse,
+        Self::PrismMatrix,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SpectrumBars => "Spectrum",
+            Self::MirroredWaves => "Waves",
+            Self::OrbitalPulse => "Orbital",
+            Self::PrismMatrix => "Prism LED",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextInputTarget {
     None,
     GlobalSearch,
     NewPlaylist,
     RadioSearch,
+    OnlineSearch,
+    PasteLink,
+    AddonManifestUrl,
     ListenBrainzToken,
     TagTitle,
     TagArtist,
@@ -157,6 +198,8 @@ pub struct LokalApp {
     pub snapshot: AudioSnapshot,
     pub queue: PlayQueue,
     pub media_keys: OsMediaControls,
+    pub discord_rpc: DiscordRpc,
+    pub remote_server: Option<RemoteServer>,
     pub watcher: LibraryWatcher,
     pub telemetry: RuntimeTelemetry,
     pub music_folders: Vec<PathBuf>,
@@ -168,6 +211,7 @@ pub struct LokalApp {
     pub inspector_open: bool,
     pub inspector_tab: InspectorTab,
     pub fullscreen: FullscreenMode,
+    pub visualizer_style: VisualizerStyle,
     pub theme: ThemeKind,
 
     pub input_target: TextInputTarget,
@@ -213,6 +257,26 @@ pub struct LokalApp {
     pub radio_show_favorites: bool,
     radio_rx: Option<Receiver<Result<Vec<RadioStation>, String>>>,
 
+    // Online Search, Addons & Downloader state
+    pub ytdlp_installed: bool,
+    pub online_source: OnlineSource,
+    pub online_query: String,
+    pub online_results: Vec<OnlineTrack>,
+    pub online_searching: bool,
+    pub paste_link_url: String,
+    pub addon_manifest_input: String,
+    pub downloads: Vec<DownloadJob>,
+    online_search_rx: Option<Receiver<Result<Vec<OnlineTrack>, String>>>,
+    online_stream_rx: Option<Receiver<(String, Result<(String, Option<String>), String>)>>,
+    download_rx: Option<Receiver<(String, Result<PathBuf, String>)>>,
+    addon_install_rx: Option<Receiver<Result<InstalledAddon, String>>>,
+
+    // UPnP / DLNA Cast state
+    pub cast_devices: Vec<CastDevice>,
+    pub cast_scanning: bool,
+    pub active_cast_device: Option<CastDevice>,
+    cast_scan_rx: Option<Receiver<Result<Vec<CastDevice>, String>>>,
+
     // Background Scan & Spectral Fake-FLAC Audit
     pub scan_progress: Option<Arc<ScanProgress>>,
     scan_rx: Option<Receiver<ScanResult>>,
@@ -255,6 +319,12 @@ impl LokalApp {
             watcher.watch_folders(&payload.music_folders);
         }
 
+        let remote_server = if payload.settings.remote_server_enabled {
+            RemoteServer::start(payload.settings.remote_port).ok()
+        } else {
+            None
+        };
+
         let theme = match payload.settings.theme.as_str() {
             "oled" => ThemeKind::Oled,
             "midnight" => ThemeKind::Midnight,
@@ -276,6 +346,7 @@ impl LokalApp {
         let eq_enabled = payload.settings.eq_enabled;
         let eq_gains = payload.settings.eq_gains;
         let inspector_open = payload.settings.inspector_open;
+        let ytdlp_installed = ytdlp_available();
 
         let mut app = Self {
             focus_handle,
@@ -289,6 +360,8 @@ impl LokalApp {
             snapshot,
             queue,
             media_keys: OsMediaControls::new(),
+            discord_rpc: DiscordRpc::new(None),
+            remote_server,
             watcher,
             telemetry: payload.telemetry,
             music_folders: payload.music_folders,
@@ -300,6 +373,7 @@ impl LokalApp {
             inspector_open,
             inspector_tab: InspectorTab::Details,
             fullscreen: FullscreenMode::None,
+            visualizer_style: VisualizerStyle::SpectrumBars,
             theme,
 
             input_target: TextInputTarget::None,
@@ -346,6 +420,24 @@ impl LokalApp {
             radio_show_favorites: false,
             radio_rx: None,
 
+            ytdlp_installed,
+            online_source: OnlineSource::All,
+            online_query: String::new(),
+            online_results: Vec::new(),
+            online_searching: false,
+            paste_link_url: String::new(),
+            addon_manifest_input: String::new(),
+            downloads: Vec::new(),
+            online_search_rx: None,
+            online_stream_rx: None,
+            download_rx: None,
+            addon_install_rx: None,
+
+            cast_devices: Vec::new(),
+            cast_scanning: false,
+            active_cast_device: None,
+            cast_scan_rx: None,
+
             scan_progress: None,
             scan_rx: None,
             spectral_progress: None,
@@ -364,6 +456,7 @@ impl LokalApp {
         };
 
         app.recompute_filtered_tracks();
+        app.sync_remote_library();
 
         if app.telemetry.existing_db_attached && !app.library.tracks.is_empty() {
             app.toast(format!(
@@ -592,14 +685,163 @@ impl LokalApp {
             }
         }
 
+        // Check completed Online Search
+        if let Some(ref rx) = self.online_search_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.online_search_rx = None;
+                self.online_searching = false;
+                match res {
+                    Ok(items) => {
+                        self.toast(format!("Found {} online tracks", items.len()));
+                        self.online_results = items;
+                    }
+                    Err(e) => self.toast(format!("Online search: {e}")),
+                }
+                cx.notify();
+            }
+        }
+
+        // Check completed Online Stream resolution
+        if let Some(ref rx) = self.online_stream_rx {
+            if let Ok((title, res)) = rx.try_recv() {
+                self.online_stream_rx = None;
+                match res {
+                    Ok((url, codec)) => {
+                        let st = RadioStation {
+                            id: format!("online:{title}"),
+                            name: title.clone(),
+                            stream_url: url,
+                            homepage: None,
+                            favicon: None,
+                            country: "Online Stream".into(),
+                            tags: codec.clone().unwrap_or_else(|| "STREAM".into()),
+                            codec: codec.unwrap_or_else(|| "STREAM".into()),
+                            bitrate: 0,
+                        };
+                        self.play_radio_station(st, cx);
+                    }
+                    Err(e) => self.toast(format!("Stream resolve failed: {e}")),
+                }
+                cx.notify();
+            }
+        }
+
+        // Check completed Download job
+        if let Some(ref rx) = self.download_rx {
+            if let Ok((job_id, res)) = rx.try_recv() {
+                self.download_rx = None;
+                let mut should_scan = false;
+                if let Some(job) = self.downloads.iter_mut().find(|j| j.id == job_id) {
+                    match res {
+                        Ok(path) => {
+                            let label = path.to_string_lossy().into_owned();
+                            job.status = DownloadStatus::Completed(label);
+                            should_scan = true;
+                        }
+                        Err(e) => {
+                            job.status = DownloadStatus::Failed(e);
+                        }
+                    }
+                }
+                if should_scan {
+                    self.toast("Download complete — indexing into your library!");
+                    self.start_background_scan(cx);
+                }
+                cx.notify();
+            }
+        }
+
+        // Check completed Addon manifest install
+        if let Some(ref rx) = self.addon_install_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.addon_install_rx = None;
+                match res {
+                    Ok(addon) => {
+                        let name = addon.name.clone();
+                        self.settings.installed_addons.retain(|a| a.id != addon.id);
+                        self.settings.installed_addons.push(addon);
+                        self.save_settings();
+                        self.toast(format!("Installed addon \"{name}\""));
+                    }
+                    Err(e) => self.toast(format!("Addon install failed: {e}")),
+                }
+                cx.notify();
+            }
+        }
+
+        // Check completed UPnP / DLNA Cast scan
+        if let Some(ref rx) = self.cast_scan_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.cast_scan_rx = None;
+                self.cast_scanning = false;
+                match res {
+                    Ok(devs) => {
+                        self.toast(format!("Found {} UPnP / DLNA renderer(s) on LAN", devs.len()));
+                        self.cast_devices = devs;
+                    }
+                    Err(e) => self.toast(format!("LAN scan failed: {e}")),
+                }
+                cx.notify();
+            }
+        }
+
+        // Sync state with embedded Phone Remote HTTP server & process phone commands
+        self.sync_remote_state();
+        let remote_cmds = self
+            .remote_server
+            .as_ref()
+            .map(|s| s.poll_commands())
+            .unwrap_or_default();
+        for cmd in remote_cmds {
+            match cmd {
+                RemoteCommand::Toggle => self.toggle_play_pause(cx),
+                RemoteCommand::Play => self.audio.play(),
+                RemoteCommand::Pause => self.audio.pause(),
+                RemoteCommand::Next => self.play_next(true, cx),
+                RemoteCommand::Previous => self.play_previous(cx),
+                RemoteCommand::Seek { secs } => self.audio.seek(secs),
+                RemoteCommand::Volume { volume } => {
+                    self.audio.set_volume(volume);
+                    self.snapshot = self.audio.snapshot();
+                    self.save_settings();
+                }
+                RemoteCommand::ToggleShuffle => {
+                    self.queue.toggle_shuffle();
+                    self.save_settings();
+                }
+                RemoteCommand::CycleRepeat => {
+                    self.queue.cycle_repeat();
+                    self.save_settings();
+                }
+                RemoteCommand::PlayTrack { index } => {
+                    if index < self.library.tracks.len() {
+                        let all: Vec<usize> = (0..self.library.tracks.len()).collect();
+                        self.play_list(all, index, cx);
+                    }
+                }
+            }
+            cx.notify();
+        }
+
+        // Sync opt-in Discord Rich Presence on status transitions
+        if prev_status != self.snapshot.status {
+            self.sync_discord();
+        }
+
         // Refresh process RSS memory every 2 seconds
         if self.last_mem_refresh.elapsed() >= Duration::from_secs(2) {
             self.last_mem_refresh = Instant::now();
             self.telemetry.refresh_memory();
+            if self.settings.discord_rpc_enabled && self.snapshot.status == PlaybackStatus::Playing
+            {
+                self.sync_discord();
+            }
             cx.notify();
         } else if self.snapshot.status == PlaybackStatus::Playing
             || self.scan_progress.is_some()
             || self.spectral_progress.is_some()
+            || self.online_searching
+            || self.cast_scanning
         {
             cx.notify();
         }
@@ -610,9 +852,295 @@ impl LokalApp {
             self.library = LibraryIndex::from_tracks(all_tracks);
             self.recompute_filtered_tracks();
             self.recap_report = build_recap(&self.play_history, &self.library, self.recap_period);
+            self.sync_remote_library();
         }
         if let Ok(pls) = self.db.load_playlists() {
             self.playlists = pls;
+        }
+    }
+
+    pub fn sync_discord(&mut self) {
+        if !self.settings.discord_rpc_enabled {
+            self.discord_rpc.clear();
+            return;
+        }
+        let track = self.current_track().cloned();
+        let st_name = self.active_station.as_ref().map(|s| s.name.clone());
+        self.discord_rpc.update_activity(
+            track.as_ref(),
+            st_name.as_deref(),
+            self.snapshot.status,
+            self.snapshot.position_secs,
+        );
+    }
+
+    pub fn sync_remote_library(&self) {
+        let Some(ref srv) = self.remote_server else {
+            return;
+        };
+        let list: Vec<RemoteTrackSummary> = self
+            .library
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| RemoteTrackSummary {
+                id: t.id.clone(),
+                index: i,
+                title: t.title.clone(),
+                artist: t.artist.clone(),
+                album: t.album.clone(),
+                duration_secs: t.duration_secs,
+                quality: t.quality_tier.label().to_string(),
+                file_path: t.file_path.clone(),
+            })
+            .collect();
+        srv.update_library(list);
+    }
+
+    pub fn sync_remote_state(&self) {
+        let Some(ref srv) = self.remote_server else {
+            return;
+        };
+        let (title, artist, album, quality, artwork_path, track_id) =
+            if let Some(ref st) = self.active_station {
+                (
+                    st.name.clone(),
+                    st.country.clone(),
+                    "Live Radio".into(),
+                    "LIVE".into(),
+                    None,
+                    Some(st.id.clone()),
+                )
+            } else if let Some(t) = self.current_track() {
+                (
+                    t.title.clone(),
+                    t.artist.clone(),
+                    t.album.clone(),
+                    t.quality_tier.label().to_string(),
+                    t.artwork_path.clone(),
+                    Some(t.id.clone()),
+                )
+            } else {
+                (
+                    "Ready to Play".into(),
+                    "Lokal Desktop".into(),
+                    String::new(),
+                    "LOKAL".into(),
+                    None,
+                    None,
+                )
+            };
+        srv.update_state(RemoteStateSnapshot {
+            playing: self.snapshot.status == PlaybackStatus::Playing,
+            is_live: self.active_station.is_some(),
+            title,
+            artist,
+            album,
+            quality,
+            position_secs: self.snapshot.position_secs,
+            duration_secs: self.effective_duration(),
+            volume: self.snapshot.volume,
+            shuffle: self.queue.shuffle,
+            repeat: self.settings.repeat.clone(),
+            artwork_path,
+            track_id,
+        });
+    }
+
+    pub fn toggle_remote_server(&mut self, cx: &mut Context<Self>) {
+        if let Some(mut srv) = self.remote_server.take() {
+            srv.stop();
+            self.settings.remote_server_enabled = false;
+            self.save_settings();
+            self.toast("Phone Remote Server stopped");
+        } else {
+            match RemoteServer::start(self.settings.remote_port) {
+                Ok(srv) => {
+                    let url = srv.base_url();
+                    self.remote_server = Some(srv);
+                    self.settings.remote_server_enabled = true;
+                    self.save_settings();
+                    self.sync_remote_library();
+                    self.sync_remote_state();
+                    self.toast(format!("Phone Remote live at {url}"));
+                }
+                Err(e) => self.toast(format!("Could not start Phone Remote: {e}")),
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn scan_cast_devices(&mut self, cx: &mut Context<Self>) {
+        if self.cast_scanning {
+            return;
+        }
+        self.cast_scanning = true;
+        let (tx, rx) = mpsc::channel();
+        self.cast_scan_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = discover_upnp_renderers(1800).map_err(|e| e.to_string());
+            let _ = tx.send(res);
+        });
+        cx.notify();
+    }
+
+    pub fn cast_current_to_device(&mut self, device: CastDevice, cx: &mut Context<Self>) {
+        let Some(track) = self.current_track().cloned() else {
+            self.toast("Play or select a local track before casting");
+            cx.notify();
+            return;
+        };
+        if self.remote_server.is_none() {
+            match RemoteServer::start(self.settings.remote_port) {
+                Ok(srv) => {
+                    self.remote_server = Some(srv);
+                    self.sync_remote_library();
+                }
+                Err(e) => {
+                    self.toast(format!("Need LAN media server for casting: {e}"));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        let base = self.remote_server.as_ref().unwrap().base_url();
+        let media_url = format!("{base}/api/stream/{}", track.id);
+        match cast_url_to_renderer(&device, &media_url, &track.title, &track.artist) {
+            Ok(()) => {
+                self.audio.pause();
+                self.active_cast_device = Some(device.clone());
+                self.toast(format!("Casting \"{}\" to {}", track.title, device.name));
+            }
+            Err(e) => self.toast(format!("Cast failed: {e}")),
+        }
+        cx.notify();
+    }
+
+    pub fn stop_casting(&mut self, device: CastDevice, cx: &mut Context<Self>) {
+        let _ = stop_renderer(&device);
+        self.active_cast_device = None;
+        self.toast(format!("Stopped casting on {}", device.name));
+        cx.notify();
+    }
+
+    pub fn run_online_search(&mut self, cx: &mut Context<Self>) {
+        let q = self.online_query.trim().to_string();
+        if q.is_empty() || self.online_searching {
+            return;
+        }
+        self.online_searching = true;
+        let src = self.online_source;
+        let addons = self.settings.installed_addons.clone();
+        let (tx, rx) = mpsc::channel();
+        self.online_search_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = search_online(&q, src, &addons).map_err(|e| e.to_string());
+            let _ = tx.send(res);
+        });
+        cx.notify();
+    }
+
+    pub fn stream_online_track(&mut self, track: OnlineTrack, cx: &mut Context<Self>) {
+        let title = format!("{} — {}", track.title, track.artist);
+        self.toast(format!("Resolving stream for {}…", track.title));
+        let (tx, rx) = mpsc::channel();
+        self.online_stream_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = resolve_stream_url(&track).map_err(|e| e.to_string());
+            let _ = tx.send((title, res));
+        });
+        cx.notify();
+    }
+
+    fn download_destination_dir(&mut self) -> PathBuf {
+        if let Some(first) = self.music_folders.first() {
+            return first.clone();
+        }
+        let dir = self.db.paths.data_dir.join("downloads");
+        let _ = std::fs::create_dir_all(&dir);
+        self.music_folders.push(dir.clone());
+        let _ = self.db.save_music_folders(&self.music_folders);
+        dir
+    }
+
+    pub fn download_online_result(&mut self, track: OnlineTrack, cx: &mut Context<Self>) {
+        let dest = self.download_destination_dir();
+        let fmt = self.settings.download_format;
+        let job_id = format!("dl-{}", chrono::Utc::now().timestamp_millis());
+        self.downloads.insert(
+            0,
+            DownloadJob {
+                id: job_id.clone(),
+                title: format!("{} — {}", track.title, track.artist),
+                source_label: track.source_label.clone(),
+                status: DownloadStatus::Downloading,
+            },
+        );
+        let toast_title = track.title.clone();
+        let (tx, rx) = mpsc::channel();
+        self.download_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = download_online_track(&track, &dest, fmt).map_err(|e| e.to_string());
+            let _ = tx.send((job_id, res));
+        });
+        self.toast(format!("Downloading \"{toast_title}\"…"));
+        cx.notify();
+    }
+
+    pub fn download_pasted_link(&mut self, cx: &mut Context<Self>) {
+        let url = self.paste_link_url.trim().to_string();
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            self.toast("Paste a valid http:// or https:// URL first");
+            cx.notify();
+            return;
+        }
+        self.paste_link_url.clear();
+        self.input_target = TextInputTarget::None;
+        let dest = self.download_destination_dir();
+        let fmt = self.settings.download_format;
+        let job_id = format!("url-{}", chrono::Utc::now().timestamp_millis());
+        self.downloads.insert(
+            0,
+            DownloadJob {
+                id: job_id.clone(),
+                title: url.clone(),
+                source_label: format!("yt-dlp ({})", fmt.label()),
+                status: DownloadStatus::Downloading,
+            },
+        );
+        let (tx, rx) = mpsc::channel();
+        self.download_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = download_url_ytdlp(&url, &dest, fmt).map_err(|e| e.to_string());
+            let _ = tx.send((job_id, res));
+        });
+        self.toast("Downloading URL via yt-dlp…");
+        cx.notify();
+    }
+
+    pub fn install_addon_from_input(&mut self, cx: &mut Context<Self>) {
+        let raw = self.addon_manifest_input.trim().to_string();
+        if raw.is_empty() {
+            return;
+        }
+        self.addon_manifest_input.clear();
+        self.input_target = TextInputTarget::None;
+        let (tx, rx) = mpsc::channel();
+        self.addon_install_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = fetch_addon_manifest(&raw).map_err(|e| e.to_string());
+            let _ = tx.send(res);
+        });
+        self.toast("Fetching addon manifest…");
+        cx.notify();
+    }
+
+    pub fn remove_addon(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.settings.installed_addons.len() {
+            let removed = self.settings.installed_addons.remove(idx);
+            self.save_settings();
+            self.toast(format!("Removed addon \"{}\"", removed.name));
+            cx.notify();
         }
     }
 
@@ -1372,6 +1900,9 @@ impl LokalApp {
             TextInputTarget::GlobalSearch => Some(&mut self.search_query),
             TextInputTarget::NewPlaylist => Some(&mut self.new_playlist_name),
             TextInputTarget::RadioSearch => Some(&mut self.radio_search),
+            TextInputTarget::OnlineSearch => Some(&mut self.online_query),
+            TextInputTarget::PasteLink => Some(&mut self.paste_link_url),
+            TextInputTarget::AddonManifestUrl => Some(&mut self.addon_manifest_input),
             TextInputTarget::ListenBrainzToken => Some(&mut self.settings.listenbrainz_token),
             TextInputTarget::TagTitle => Some(&mut self.tag_title),
             TextInputTarget::TagArtist => Some(&mut self.tag_artist),
@@ -1440,6 +1971,12 @@ impl LokalApp {
                         self.radio_show_favorites = false;
                         self.load_radio_stations(cx);
                     }
+                    TextInputTarget::OnlineSearch => {
+                        self.input_target = TextInputTarget::None;
+                        self.run_online_search(cx);
+                    }
+                    TextInputTarget::PasteLink => self.download_pasted_link(cx),
+                    TextInputTarget::AddonManifestUrl => self.install_addon_from_input(cx),
                     TextInputTarget::ListenBrainzToken => {
                         self.input_target = TextInputTarget::None;
                         self.save_settings();

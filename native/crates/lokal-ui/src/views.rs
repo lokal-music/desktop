@@ -4,6 +4,7 @@ use crate::pages;
 use crate::theme::{
     ThemePalette, fullscreen_backdrop, inspector_backdrop, player_bar_backdrop, rgb_with_alpha,
 };
+use crate::wave3_pages;
 use crate::widgets::{
     accent_color_for_index, artwork_box, bounds_tracker, pill_button, quality_badge, spectrum_bars,
 };
@@ -39,6 +40,7 @@ pub fn render_root(app: &mut LokalApp, window: &mut Window, cx: &mut Context<Lok
             window,
             cx,
         ),
+        NavPage::Online => wave3_pages::render_online(app, window, cx),
         NavPage::Recap => extra_pages::render_recap(app, window, cx),
         NavPage::Liked => pages::render_track_list_page(
             app,
@@ -152,6 +154,7 @@ pub fn render_root(app: &mut LokalApp, window: &mut Window, cx: &mut Context<Lok
             pages::render_track_list_page(app, "Genre".into(), String::new(), false, hero, window, cx)
         }
         NavPage::Radio => extra_pages::render_radio(app, window, cx),
+        NavPage::CastRemote => wave3_pages::render_cast_remote(app, window, cx),
         NavPage::AudioQuality => pages::render_quality_audit(app, window, cx),
         NavPage::EngineEq => pages::render_engine_eq(app, window, cx),
         NavPage::Settings => extra_pages::render_settings(app, window, cx),
@@ -464,14 +467,16 @@ fn render_top_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
 }
 
 fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -> AnyElement {
-    let nav_items: [(&'static str, &'static str, NavPage); 10] = [
+    let nav_items: [(&'static str, &'static str, NavPage); 12] = [
         ("⌂", "Home", NavPage::Home),
         ("♫", "Library", NavPage::Library),
+        ("↓", "Online & Downloads", NavPage::Online),
         ("▮", "Recap", NavPage::Recap),
         ("◎", "Albums", NavPage::Albums),
         ("◉", "Artists", NavPage::Artists),
         ("◆", "Genres", NavPage::Genres),
         ("◌", "Radio", NavPage::Radio),
+        ("⎚", "Cast & Remote", NavPage::CastRemote),
         ("◈", "Audio Quality", NavPage::AudioQuality),
         ("⚡", "Engine & EQ", NavPage::EngineEq),
         ("⚙", "Settings", NavPage::Settings),
@@ -1926,36 +1931,16 @@ fn render_fullscreen(
     };
 
     let center_stage: AnyElement = match mode {
-        FullscreenMode::Visualizer => div()
-            .flex_1()
-            .w_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(32.0))
-            .child(spectrum_bars(&app.snapshot.spectrum, p.accent, 22.0, 320.0, 8.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(28.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0xffffff))
-                            .child(title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .text_color(rgba(0xffffffbb))
-                            .child(artist.clone()),
-                    ),
-            )
-            .into_any_element(),
+        FullscreenMode::Visualizer => wave3_pages::render_visualizer_stage(
+            app.visualizer_style,
+            &app.snapshot.spectrum,
+            app.current_dominant,
+            art.as_deref(),
+            title.clone(),
+            artist.clone(),
+            p,
+            cx,
+        ),
         FullscreenMode::Lyrics => {
             if let Some(ref doc) = app.current_lyrics {
                 let active = active_line_index(doc, app.snapshot.position_secs);
