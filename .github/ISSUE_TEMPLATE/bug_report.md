@@ -2,8 +2,9 @@
 name: Bug report
 about: Create a report to help us improve Lokal
 title: "[BUG] "
-labels: bug
+labels: ''
 assignees: ''
+type: Bug
 
 ---
 
