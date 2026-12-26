@@ -354,13 +354,17 @@ pub struct LokalApp {
     pub show_search_history: bool,
     pub autoeq_search: String,
     pub sidebar_more_open: bool,
+    pub playlist_filter_open: bool,
     pub playlist_filter_query: String,
 
     // Navigation history
     pub nav_back: Vec<NavPage>,
     pub nav_forward: Vec<NavPage>,
 
-    // Smooth animation state (60fps dominant backdrop lerp, marquee, Flow orb, LikeBurst)
+    // Smooth animation state (60fps pane slides, page fades, backdrop lerp, marquee, Flow orb, LikeBurst)
+    pub sidebar_anim_width: f32,
+    pub inspector_anim: f32,
+    pub page_fade_anim: f32,
     pub displayed_dominant: RgbColor,
     pub anim_clock: f32,
     pub like_burst_at: Option<Instant>,
@@ -585,6 +589,7 @@ impl LokalApp {
         let eq_enabled = payload.settings.eq_enabled;
         let eq_gains = payload.settings.eq_gains;
         let inspector_open = payload.settings.inspector_open;
+        let sidebar_collapsed = payload.settings.sidebar_collapsed;
         let ytdlp_installed = ytdlp_available();
         let (download_tx, download_rx) = mpsc::channel();
         let (cast_action_tx, cast_action_rx) = mpsc::channel();
@@ -658,9 +663,17 @@ impl LokalApp {
             show_search_history: false,
             autoeq_search: String::new(),
             sidebar_more_open: false,
+            playlist_filter_open: false,
             playlist_filter_query: String::new(),
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
+            sidebar_anim_width: if sidebar_collapsed {
+                64.0
+            } else {
+                216.0
+            },
+            inspector_anim: if inspector_open { 1.0 } else { 0.0 },
+            page_fade_anim: 1.0,
             displayed_dominant: RgbColor::DEFAULT_ACCENT,
             anim_clock: 0.0,
             like_burst_at: None,
@@ -796,26 +809,37 @@ impl LokalApp {
             ));
         }
 
-        // Adaptive background ticker (33ms while playing, 80ms while busy, 200ms idle)
+        // Adaptive background ticker (16ms while animating at 60fps, 33ms playing, 80ms busy, 200ms idle)
         cx.spawn(async move |this, cx| {
             loop {
-                let fast = this
+                let (animating, fast, busy) = this
                     .read_with(cx, |app, _| {
-                        app.snapshot.status == PlaybackStatus::Playing
-                    })
-                    .unwrap_or(false);
-                let busy = this
-                    .read_with(cx, |app, _| {
-                        app.scan_progress.is_some()
+                        let target_sb = if app.settings.sidebar_collapsed {
+                            64.0
+                        } else {
+                            216.0
+                        };
+                        let target_insp = if app.inspector_open { 1.0 } else { 0.0 };
+                        let anim = app.cover_flow_target.is_some()
+                            || app.cover_flow_drag_last_x.is_some()
+                            || (app.inspector_anim - target_insp).abs() > 0.005
+                            || (app.sidebar_anim_width - target_sb).abs() > 0.5
+                            || app.page_fade_anim < 0.995
+                            || app.like_burst_progress() > 0.0;
+                        let play = app.snapshot.status == PlaybackStatus::Playing;
+                        let b = app.scan_progress.is_some()
                             || app.spectral_progress.is_some()
                             || app.batch_lyrics_progress.is_some()
                             || app.radio_loading
                             || app.lyrics_loading
                             || app.downloads.iter().any(|d| d.status == DownloadStatus::Downloading)
-                            || app.sleep_timer_end.is_some()
+                            || app.sleep_timer_end.is_some();
+                        (anim, play, b)
                     })
-                    .unwrap_or(false);
-                let delay = if fast {
+                    .unwrap_or((false, false, false));
+                let delay = if animating {
+                    Duration::from_millis(16)
+                } else if fast {
                     Duration::from_millis(33)
                 } else if busy {
                     Duration::from_millis(80)
@@ -953,17 +977,48 @@ impl LokalApp {
                 crate::theme::lerp_rgb(self.displayed_dominant, self.current_dominant, 0.14);
         }
 
+        // Smooth 60fps panel slide & page fade transitions
+        let mut needs_anim_notify = false;
+        let target_sb = if self.settings.sidebar_collapsed {
+            64.0
+        } else {
+            216.0
+        };
+        if (self.sidebar_anim_width - target_sb).abs() > 0.5 {
+            self.sidebar_anim_width += (target_sb - self.sidebar_anim_width) * 0.24;
+            needs_anim_notify = true;
+        } else {
+            self.sidebar_anim_width = target_sb;
+        }
+        let target_insp = if self.inspector_open { 1.0 } else { 0.0 };
+        if (self.inspector_anim - target_insp).abs() > 0.005 {
+            self.inspector_anim += (target_insp - self.inspector_anim) * 0.24;
+            needs_anim_notify = true;
+        } else {
+            self.inspector_anim = target_insp;
+        }
+        if self.page_fade_anim < 0.995 {
+            self.page_fade_anim = (self.page_fade_anim + (1.0 - self.page_fade_anim) * 0.28).min(1.0);
+            needs_anim_notify = true;
+        } else {
+            self.page_fade_anim = 1.0;
+        }
+
         // Smooth wheel/coast animation for 3D Cover Flow
         if let Some(target) = self.cover_flow_target {
             let diff = target - self.cover_flow_pos;
             if diff.abs() < 0.008 {
                 self.cover_flow_pos = target;
                 self.cover_flow_target = None;
+                needs_anim_notify = true;
             } else {
                 self.cover_flow_pos =
-                    lokal_core::cover_flow::flow_wheel_ease(self.cover_flow_pos, target, 33.0);
-                cx.notify();
+                    lokal_core::cover_flow::flow_wheel_ease(self.cover_flow_pos, target, 16.0);
+                needs_anim_notify = true;
             }
+        }
+        if needs_anim_notify {
+            cx.notify();
         }
 
         // Drain completed waveform peak extraction
@@ -1606,6 +1661,7 @@ impl LokalApp {
         if let Ok(all_tracks) = self.db.load_tracks() {
             self.library = LibraryIndex::from_tracks(all_tracks);
             self.recompute_filtered_tracks();
+            self.refresh_cover_flow_picks();
             self.recap_report = build_recap(&self.play_history, &self.library, self.recap_period);
             self.sync_remote_library();
         }
@@ -2316,6 +2372,7 @@ impl LokalApp {
             self.db_backups = lokal_core::backup::list_backups(&self.db.paths);
         }
         self.page = page;
+        self.page_fade_anim = 0.0;
         self.fullscreen = FullscreenMode::None;
         self.recompute_filtered_tracks();
         cx.notify();
@@ -2325,6 +2382,7 @@ impl LokalApp {
         if let Some(prev) = self.nav_back.pop() {
             self.nav_forward.push(self.page.clone());
             self.page = prev;
+            self.page_fade_anim = 0.0;
             self.fullscreen = FullscreenMode::None;
             self.recompute_filtered_tracks();
             cx.notify();
@@ -2335,6 +2393,7 @@ impl LokalApp {
         if let Some(next) = self.nav_forward.pop() {
             self.nav_back.push(self.page.clone());
             self.page = next;
+            self.page_fade_anim = 0.0;
             self.fullscreen = FullscreenMode::None;
             self.recompute_filtered_tracks();
             cx.notify();
@@ -2362,20 +2421,35 @@ impl LokalApp {
             self.cover_flow_target = None;
             return;
         }
-        // Prefer unique albums with artwork first, shuffled deterministically by timestamp.
+        // Prefer unique albums with artwork present on disk first, then unique albums, then any tracks.
         let mut seen_albums = std::collections::HashSet::new();
         let mut candidates: Vec<usize> = Vec::new();
         for (i, t) in self.library.tracks.iter().enumerate() {
-            if t.artwork_path.is_some() && seen_albums.insert(t.album.to_ascii_lowercase()) {
+            let has_art = t
+                .artwork_path
+                .as_deref()
+                .map(crate::widgets::cached_file_exists)
+                .unwrap_or(false);
+            if has_art && seen_albums.insert(t.album.to_ascii_lowercase()) {
                 candidates.push(i);
             }
         }
-        if candidates.len() < 12 {
+        if candidates.len() < 15 {
+            for (i, t) in self.library.tracks.iter().enumerate() {
+                if !candidates.contains(&i) && seen_albums.insert(t.album.to_ascii_lowercase()) {
+                    candidates.push(i);
+                }
+                if candidates.len() >= 25 {
+                    break;
+                }
+            }
+        }
+        if candidates.len() < 15 {
             for i in 0..total {
                 if !candidates.contains(&i) {
                     candidates.push(i);
                 }
-                if candidates.len() >= 24 {
+                if candidates.len() >= 25 {
                     break;
                 }
             }
@@ -2391,7 +2465,7 @@ impl LokalApp {
             let j = ((seed >> 33) as usize) % (i + 1);
             candidates.swap(i, j);
         }
-        candidates.truncate(21);
+        candidates.truncate(25);
         let mid = (candidates.len() / 2) as f32;
         self.cover_flow_picks = candidates;
         self.cover_flow_pos = mid;
@@ -2708,7 +2782,7 @@ impl LokalApp {
 
     pub fn shuffle_all(&mut self, cx: &mut Context<Self>) {
         if self.library.tracks.is_empty() {
-            self.toast("Add a music folder or play the 24-bit Demo Track first");
+            self.toast("Add a music folder first");
             cx.notify();
             return;
         }
@@ -2936,6 +3010,12 @@ impl LokalApp {
             }
             return;
         }
+        if self.snapshot.status == PlaybackStatus::Stopped {
+            if let Some(idx) = self.current_track_index {
+                self.start_track_index(idx, cx);
+                return;
+            }
+        }
         let now_playing = self.audio.toggle_play_pause();
         self.snapshot = self.audio.snapshot();
         self.media_keys.update_playback(
@@ -3011,11 +3091,16 @@ impl LokalApp {
     pub fn play_previous(&mut self, cx: &mut Context<Self>) {
         if self.snapshot.position_secs > 3.5 {
             self.audio.seek(0.0);
+            self.snapshot = self.audio.snapshot();
             cx.notify();
             return;
         }
         if let Some(prev_idx) = self.queue.previous() {
             self.start_track_index(prev_idx, cx);
+        } else {
+            self.audio.seek(0.0);
+            self.snapshot = self.audio.snapshot();
+            cx.notify();
         }
     }
 
@@ -3687,50 +3772,6 @@ impl LokalApp {
             }
         })
         .detach();
-    }
-
-    pub fn generate_demo_track(&mut self, cx: &mut Context<Self>) {
-        let demo_dir = self.db.paths.data_dir.join("demo-tracks");
-        let _ = std::fs::create_dir_all(&demo_dir);
-        let wav_path = demo_dir.join("Lokal_Afterglow_Demo_24bit_48kHz.wav");
-        let lrc_path = wav_path.with_extension("lrc");
-
-        if !wav_path.exists() {
-            if let Err(e) = write_ambient_demo_wav(&wav_path) {
-                self.toast(format!("Failed to generate demo track: {e}"));
-                cx.notify();
-                return;
-            }
-        }
-        let demo_lrc = "[ti:Afterglow Engine Demo]\n[ar:Lokal Native Rust]\n[00:00.50]<00:00.50>Welcome <00:01.20>to <00:01.60>Lokal <00:02.20>Rust <00:02.90>1.1\n[00:04.50]<00:04.50>Native <00:05.10>Symphonia <00:05.90>decoding <00:06.70>at <00:07.10>24-bit / 48 kHz\n[00:08.50]<00:08.50>GPU-accelerated <00:09.60>GPUI <00:10.30>interface <00:11.00>with <00:11.40>zero <00:11.90>Chromium\n[00:13.00]<00:13.00>Try <00:13.50>Lokal <00:13.90>Link <00:14.60>Handoff, <00:15.20>10-Band <00:15.80>EQ, <00:16.40>Radio, <00:17.00>and <00:17.40>Recap\n[00:18.00]<00:18.00>Press <00:18.60>F <00:19.00>Player, <00:19.80>L <00:20.20>Lyrics, <00:21.00>or <00:21.40>V <00:21.90>Visualizer\n";
-        let _ = std::fs::write(&lrc_path, demo_lrc);
-
-        if !self.music_folders.contains(&demo_dir) {
-            self.music_folders.push(demo_dir.clone());
-            let _ = self.db.save_music_folders(&self.music_folders);
-        }
-
-        let existing = self.db.existing_mtimes().unwrap_or_default();
-        if let Ok(res) = scan_folders(&[demo_dir], &self.db.paths.artwork_dir, &existing, None) {
-            if !res.scanned.is_empty() {
-                let _ = self.db.upsert_scanned_tracks(&res.scanned);
-            }
-        }
-        invalidate_artwork_cache();
-        self.reload_library_from_db();
-        let target_str = wav_path.to_string_lossy().into_owned();
-        if let Some(pos) = self
-            .library
-            .tracks
-            .iter()
-            .position(|t| t.file_path == target_str)
-        {
-            self.play_list(vec![pos], 0, cx);
-            self.inspector_open = true;
-            self.inspector_tab = InspectorTab::Lyrics;
-            self.toast("Playing 24-bit / 48 kHz demo track with word-synced lyrics!");
-        }
-        cx.notify();
     }
 
     pub fn commit_new_playlist(&mut self, cx: &mut Context<Self>) {
@@ -4569,76 +4610,4 @@ fn open_folder_in_os(dir: PathBuf) {
         #[cfg(target_os = "linux")]
         let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
     });
-}
-
-fn write_ambient_demo_wav(path: &PathBuf) -> std::io::Result<()> {
-    use std::io::Write;
-    let sr: u32 = 48_000;
-    let duration_secs: u32 = 24;
-    let total_frames = sr * duration_secs;
-    let channels: u16 = 2;
-    let bits_per_sample: u16 = 24;
-    let bytes_per_sample = (bits_per_sample / 8) as u32;
-    let data_bytes = total_frames * channels as u32 * bytes_per_sample;
-    let riff_size = 36 + data_bytes;
-
-    let mut out = Vec::with_capacity((44 + data_bytes) as usize);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&riff_size.to_le_bytes());
-    out.extend_from_slice(b"WAVE");
-    out.extend_from_slice(b"fmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&channels.to_le_bytes());
-    out.extend_from_slice(&sr.to_le_bytes());
-    out.extend_from_slice(&(sr * channels as u32 * bytes_per_sample).to_le_bytes());
-    out.extend_from_slice(&(channels * (bits_per_sample / 8)).to_le_bytes());
-    out.extend_from_slice(&bits_per_sample.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_bytes.to_le_bytes());
-
-    let chords: [[f64; 4]; 4] = [
-        [220.0, 261.63, 329.63, 493.88],
-        [174.61, 220.0, 261.63, 329.63],
-        [130.81, 196.0, 246.94, 293.66],
-        [196.0, 246.94, 293.66, 329.63],
-    ];
-
-    let max_i24 = 8_388_607.0f64;
-    for frame in 0..total_frames {
-        let t = frame as f64 / sr as f64;
-        let chord_idx = ((t / 6.0) as usize) % chords.len();
-        let chord_t = t % 6.0;
-        let env = (chord_t / 0.45).min(1.0) * ((6.0 - chord_t) / 0.6).min(1.0);
-        let master_fade = (t / 0.8).min(1.0) * ((duration_secs as f64 - t) / 1.5).min(1.0);
-        let lfo = 0.88 + 0.12 * (2.0 * std::f64::consts::PI * 0.4 * t).sin();
-
-        let mut l = 0.0f64;
-        let mut r = 0.0f64;
-        for (i, &freq) in chords[chord_idx].iter().enumerate() {
-            let detune = 1.0 + (i as f64 - 1.5) * 0.0018;
-            let phase_l = 2.0 * std::f64::consts::PI * freq * t;
-            let phase_r = 2.0 * std::f64::consts::PI * (freq * detune) * t;
-            let harm =
-                0.65 * phase_l.sin() + 0.22 * (phase_l * 2.0).sin() + 0.08 * (phase_l * 3.0).sin();
-            let harm_r = 0.65 * phase_r.sin()
-                + 0.22 * (phase_r * 2.0).sin()
-                + 0.08 * (phase_r * 3.0).sin();
-            l += harm;
-            r += harm_r;
-        }
-        let bass = (2.0 * std::f64::consts::PI * (chords[chord_idx][0] * 0.5) * t).sin() * 0.45;
-        let sample_l = ((l * 0.14 + bass * 0.22) * env * master_fade * lfo).clamp(-0.95, 0.95);
-        let sample_r = ((r * 0.14 + bass * 0.22) * env * master_fade * lfo).clamp(-0.95, 0.95);
-
-        for s in [sample_l, sample_r] {
-            let v = (s * max_i24) as i32;
-            let bytes = v.to_le_bytes();
-            out.extend_from_slice(&bytes[0..3]);
-        }
-    }
-
-    let mut f = std::fs::File::create(path)?;
-    f.write_all(&out)?;
-    Ok(())
 }

@@ -482,23 +482,12 @@ pub fn inspector_backdrop(dominant: RgbColor, p: ThemePalette, dynamic: bool) ->
         return linear_gradient(180.0, linear_color_stop(s, 0.0), linear_color_stop(s, 1.0));
     }
     let top = if p.is_light {
-        rgb_with_alpha(dominant, 0.16)
+        rgb_with_alpha(dominant, 0.08)
     } else {
-        rgb_with_alpha(dominant, 0.36)
+        rgb_with_alpha(dominant, 0.14)
     };
-    let bottom: Hsla = if p.is_light {
-        p.surface.into()
-    } else {
-        rgb_with_alpha(
-            RgbColor {
-                r: (dominant.r / 4).max(12),
-                g: (dominant.g / 4).max(12),
-                b: (dominant.b / 4).max(14),
-            },
-            0.96,
-        )
-    };
-    linear_gradient(180.0, linear_color_stop(top, 0.0), linear_color_stop(bottom, 0.85))
+    let bottom: Hsla = p.surface.into();
+    linear_gradient(180.0, linear_color_stop(top, 0.0), linear_color_stop(bottom, 0.72))
 }
 
 pub fn player_bar_backdrop(dominant: RgbColor, p: ThemePalette, dynamic: bool) -> Background {

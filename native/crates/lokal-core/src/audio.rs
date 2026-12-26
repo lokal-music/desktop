@@ -74,6 +74,7 @@ struct SharedPlaybackState {
     duration_millis: AtomicU64,
     eof_decoded: AtomicBool,
     track_ended: AtomicBool,
+    flush_ring: AtomicBool,
     eq_dirty: AtomicBool,
     eq_settings: Mutex<EqSettings>,
     autoeq_profile_id: Mutex<Option<String>>,
@@ -97,6 +98,7 @@ impl SharedPlaybackState {
             duration_millis: AtomicU64::new(0),
             eof_decoded: AtomicBool::new(false),
             track_ended: AtomicBool::new(false),
+            flush_ring: AtomicBool::new(false),
             eq_dirty: AtomicBool::new(false),
             eq_settings: Mutex::new(EqSettings::default()),
             autoeq_profile_id: Mutex::new(None),
@@ -477,6 +479,7 @@ impl AudioEngine {
                                 );
                                 shared_dec.eof_decoded.store(false, Ordering::Release);
                                 shared_dec.track_ended.store(false, Ordering::Release);
+                                shared_dec.flush_ring.store(true, Ordering::Release);
                             }
                         }
                     }
@@ -610,6 +613,13 @@ impl AudioEngine {
                         match pid.as_deref().and_then(find_profile) {
                             Some(prof) => parametric_eq.configure(prof.preamp_db, &prof.bands),
                             None => parametric_eq.clear(),
+                        }
+                    }
+
+                    if shared_cb.flush_ring.swap(false, Ordering::AcqRel) {
+                        let avail = cons.occupied_len();
+                        if avail > 0 {
+                            cons.skip(avail);
                         }
                     }
 
@@ -1019,5 +1029,37 @@ fn parse_gain_db(raw: &str) -> Option<f32> {
         Some(db.clamp(-18.0, 12.0))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggle_play_pause_flips_shared_state() {
+        let engine = AudioEngine::new();
+        assert!(!engine.shared.is_playing.load(Ordering::Acquire));
+        assert!(engine.toggle_play_pause());
+        assert!(engine.shared.is_playing.load(Ordering::Acquire));
+        assert!(!engine.toggle_play_pause());
+        assert!(!engine.shared.is_playing.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn seek_requests_millisecond_position_and_flush_flag_starts_false() {
+        let mut engine = AudioEngine::new();
+        assert!(!engine.shared.flush_ring.load(Ordering::Acquire));
+        let ctrl = Arc::new(DecoderControl {
+            stop: AtomicBool::new(false),
+            seek_millis: AtomicU64::new(u64::MAX),
+        });
+        engine.decoder_ctrl = Some(ctrl.clone());
+        engine.seek(12.5);
+        assert_eq!(ctrl.seek_millis.load(Ordering::Acquire), 12_500);
+        // Live streams ignore seeks
+        engine.shared.is_live_stream.store(true, Ordering::Release);
+        engine.seek(42.0);
+        assert_eq!(ctrl.seek_millis.load(Ordering::Acquire), 12_500);
     }
 }

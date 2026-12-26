@@ -7,7 +7,7 @@ use crate::widgets::{
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    MouseButton, ParentElement, StatefulInteractiveElement, Styled, Window, div, px,
     rgba, uniform_list,
 };
 use lokal_core::dsp::{EQ_LABELS, EqPreset};
@@ -19,22 +19,6 @@ use std::time::Duration;
 
 pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<LokalApp>) -> AnyElement {
     let p = app.palette();
-    let msg = lokal_core::greeting::personalized_home_messages(
-        &app.play_history,
-        &app.library.id_to_index,
-        &app.library.tracks,
-    );
-    let greeting = msg.headline;
-    let subheader = msg.subheader;
-
-    let stats = app.library.stats.clone();
-    let lossless_total = stats.atmos_count + stats.hires_count + stats.lossless_count;
-    let lossless_pct = if stats.total_tracks > 0 {
-        (lossless_total * 100) / stats.total_tracks
-    } else {
-        0
-    };
-    let hours_total = stats.total_duration_secs / 3600.0;
 
     let mut content = div()
         .id("home-scroll")
@@ -42,106 +26,77 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
         .min_h_0()
         .overflow_y_scroll()
         .px(px(28.0))
-        .py(px(24.0))
-        .pb(px(116.0))
+        .py(px(18.0))
+        .pb(px(28.0))
         .flex()
         .flex_col()
         .gap(px(22.0));
 
-    // Greeting Header (respects settings.show_home_greeting)
+    // Optional Greeting Header (OFF by default to match clean Electron Home; toggleable in Settings)
     if app.settings.show_home_greeting {
+        let msg = lokal_core::greeting::personalized_home_messages(
+            &app.play_history,
+            &app.library.id_to_index,
+            &app.library.tracks,
+        );
         content = content.child(
             div()
                 .flex()
-                .flex_row()
-                .items_end()
-                .justify_between()
+                .flex_col()
+                .gap(px(3.0))
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_size(px(30.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(p.text)
-                                .child(greeting),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(p.muted)
-                                .child(subheader),
-                        ),
+                        .text_size(px(24.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.text)
+                        .child(msg.headline),
                 )
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .id("home-add-folder")
-                                .px(px(14.0))
-                                .py(px(8.0))
-                                .rounded(px(10.0))
-                                .bg(p.surface2)
-                                .border_1()
-                                .border_color(p.border)
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.text)
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(p.surface3))
-                                .on_click(cx.listener(|this, _, _, cx| this.pick_and_scan_folder(cx)))
-                                .child("+ Add Music Folder"),
-                        )
-                        .child(
-                            div()
-                                .id("home-shuffle-all")
-                                .px(px(16.0))
-                                .py(px(8.0))
-                                .rounded(px(10.0))
-                                .bg(p.accent)
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(p.accent_fg)
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| this.shuffle_all(cx)))
-                                .child("▶ Shuffle All"),
-                        ),
+                        .text_size(px(12.5))
+                        .text_color(p.muted)
+                        .child(msg.subheader),
                 ),
         );
     }
 
-    // Sub-tab pill bar (1:1 Electron Home.jsx: LOCAL | DISCOVERY | FLOW | RELEASES | HISTORY)
+    // Segmented Sub-tab pill bar (1:1 Electron Home.jsx: LOCAL | DISCOVERY | FLOW | RELEASES | HISTORY)
     content = content.child(
-        div()
-            .flex()
-            .flex_row()
-            .gap(px(6.0))
+        div().flex().flex_row().child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .p(px(3.0))
+                .rounded(px(9.0))
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.border)
             .child(
-                pill_button("LOCAL", app.home_tab == HomeTab::Overview, p)
+                home_seg_tab("LOCAL", app.home_tab == HomeTab::Overview, p)
                     .id("home-tab-local")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.home_tab = HomeTab::Overview;
+                        this.page_fade_anim = 0.0;
                         cx.notify();
                     })),
             )
             .child(
-                pill_button("DISCOVERY", app.home_tab == HomeTab::Discovery, p)
+                home_seg_tab("DISCOVERY", app.home_tab == HomeTab::Discovery, p)
                     .id("home-tab-discovery")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.home_tab = HomeTab::Discovery;
+                        this.page_fade_anim = 0.0;
                         cx.notify();
                     })),
             )
             .child(
-                pill_button("FLOW", app.home_tab == HomeTab::Flow, p)
+                home_seg_tab("FLOW", app.home_tab == HomeTab::Flow, p)
                     .id("home-tab-flow")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.home_tab = HomeTab::Flow;
+                        this.page_fade_anim = 0.0;
                         if this.flow_preview_indices.is_empty() {
                             this.recompute_flow_preview();
                         }
@@ -149,21 +104,24 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
                     })),
             )
             .child(
-                pill_button("RELEASES", app.home_tab == HomeTab::Releases, p)
+                home_seg_tab("RELEASES", app.home_tab == HomeTab::Releases, p)
                     .id("home-tab-releases")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.home_tab = HomeTab::Releases;
+                        this.page_fade_anim = 0.0;
                         cx.notify();
                     })),
             )
             .child(
-                pill_button("HISTORY", app.home_tab == HomeTab::History, p)
+                home_seg_tab("HISTORY", app.home_tab == HomeTab::History, p)
                     .id("home-tab-history")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.home_tab = HomeTab::History;
+                        this.page_fade_anim = 0.0;
                         cx.notify();
                     })),
             ),
+        ),
     );
 
     if app.home_tab == HomeTab::Flow {
@@ -444,46 +402,207 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
         return home_tab_transition(content.into_any_element(), HomeTab::Overview);
     }
 
-    // 3D iTunes Cover Flow showcase (1:1 Electron CoverFlow.jsx)
+    // 3D iTunes Cover Flow showcase (1:1 Electron CoverFlow.jsx — zero box/border clutter)
     content = content.child(crate::cover_flow_view::render_cover_flow(app, p, cx));
 
-    // Compact library stats strip (Electron-clean, zero clutter)
-    content = content.child(
-        div()
-            .flex()
-            .flex_row()
-            .gap(px(12.0))
-            .child(kpi_card("TRACKS", format!("{}", stats.total_tracks), "In local library", p.accent, p))
-            .child(kpi_card(
-                "LOSSLESS & HI-RES",
-                format!("{lossless_pct}%"),
-                format!("{} Hi-Res · {} Lossless", stats.hires_count, stats.lossless_count),
-                p.green,
-                p,
-            ))
-            .child(kpi_card(
-                "RUNTIME",
-                format!("{hours_total:.1} hrs"),
-                format!("{} albums · {} artists", stats.total_albums, stats.total_artists),
-                p.purple,
-                p,
-            ))
-            .child(kpi_card(
-                "NATIVE FOOTPRINT",
-                format!("{:.0} MiB", app.telemetry.rss_mib),
-                format!(
-                    "DB {:.0} ms · Window {:.0} ms",
-                    app.telemetry.db_load_ms, app.telemetry.window_open_ms
-                ),
-                p.blue,
-                p,
-            )),
-    );
+    // RECENTLY ADDED track table (1:1 Electron Home.jsx)
+    let mut recent_indices: Vec<usize> = (0..app.library.tracks.len()).collect();
+    recent_indices.sort_by(|&a, &b| {
+        app.library.tracks[b]
+            .added_at
+            .cmp(&app.library.tracks[a].added_at)
+    });
+    recent_indices.truncate(15);
+
+    if !recent_indices.is_empty() {
+        let play_all_list = recent_indices.clone();
+        let mut table = div().flex().flex_col().gap(px(2.0));
+        // Header row
+        table = table.child(
+            div()
+                .px(px(12.0))
+                .py(px(6.0))
+                .border_b_1()
+                .border_color(p.border)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(14.0))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.muted2)
+                .child(div().w(px(26.0)).text_right().child("#"))
+                .child(div().flex_1().min_w_0().child("TITLE"))
+                .child(div().w(px(220.0)).child("ALBUM"))
+                .child(div().w(px(56.0)).text_right().child("TIME"))
+                .child(div().w(px(26.0))),
+        );
+
+        let cur_idx = app.current_track_index;
+        for (pos, &tidx) in recent_indices.iter().enumerate() {
+            let Some(track) = app.library.tracks.get(tidx) else {
+                continue;
+            };
+            let is_cur = cur_idx == Some(tidx);
+            let title = track.title.clone();
+            let artist = track.artist.clone();
+            let album = track.album.clone();
+            let art = track.artwork_path.clone();
+            let dur = format_duration(track.duration_secs);
+            let liked = track.liked;
+            let tint = accent_color_for_index(tidx);
+            let row_queue = recent_indices.clone();
+            table = table.child(
+                div()
+                    .id(("home-recent-row", pos))
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .rounded(px(8.0))
+                    .bg(if is_cur { p.accent_dim } else { rgba(0x00000000) })
+                    .hover(move |s| s.bg(if is_cur { p.accent_dim } else { p.surface2 }))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.play_list(row_queue.clone(), pos, cx);
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = Some(crate::app::TrackContextMenu {
+                                track_idx: tidx,
+                                row_pos: Some(pos),
+                                x: f32::from(ev.position.x),
+                                y: f32::from(ev.position.y),
+                                confirm_delete: false,
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .w(px(26.0))
+                            .flex()
+                            .justify_end()
+                            .child(if is_cur {
+                                crate::icons::icon(crate::icons::PLAY, 12.0, p.accent)
+                            } else {
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(p.muted2)
+                                    .child(format!("{}", pos + 1))
+                                    .into_any_element()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(artwork_box(art.as_deref(), 36.0, 5.0, tint, p))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if is_cur { p.accent } else { p.text })
+                                            .truncate()
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(p.muted)
+                                            .truncate()
+                                            .child(artist),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(220.0))
+                            .text_size(px(12.0))
+                            .text_color(p.muted)
+                            .truncate()
+                            .child(album),
+                    )
+                    .child(
+                        div()
+                            .w(px(56.0))
+                            .text_right()
+                            .text_size(px(11.5))
+                            .text_color(p.muted)
+                            .child(dur),
+                    )
+                    .child(
+                        div()
+                            .id(("home-recent-like", pos))
+                            .w(px(26.0))
+                            .flex()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_like(tidx, cx);
+                                }),
+                            )
+                            .child(crate::icons::icon(
+                                if liked {
+                                    crate::icons::HEART_FILLED
+                                } else {
+                                    crate::icons::HEART
+                                },
+                                14.0,
+                                if liked { p.accent } else { p.muted2 },
+                            )),
+                    ),
+            );
+        }
+
+        content = content.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(section_label("RECENTLY ADDED", p))
+                        .child(
+                            div()
+                                .id("home-recent-play-all")
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.accent)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.play_list(play_all_list.clone(), 0, cx);
+                                }))
+                                .child("Play All"),
+                        ),
+                )
+                .child(table),
+        );
+    }
 
     if !app.library.mixes.is_empty() {
-        content = content
-            .child(section_label("YOUR MIXES", p))
-            .child(render_mix_cards(app, p, cx));
+        content = content.child(render_mix_cards(app, p, cx));
     }
 
     let picks = made_for_you_picks(&app.library.mixes, app.library.tracks.len());
@@ -808,6 +927,30 @@ mod home_tests {
         assert_eq!(picks.len(), 24);
         assert!(picks.iter().all(|(_, title)| title != "Mix 6"));
     }
+}
+
+fn home_seg_tab(label: &'static str, active: bool, p: ThemePalette) -> gpui::Div {
+    div()
+        .px(px(12.0))
+        .py(px(4.5))
+        .rounded(px(6.0))
+        .bg(if active {
+            p.accent
+        } else {
+            rgba(0x00000000)
+        })
+        .text_size(px(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(if active { p.accent_fg } else { p.muted })
+        .cursor_pointer()
+        .hover(move |s| {
+            if active {
+                s
+            } else {
+                s.text_color(p.text).bg(p.surface2)
+            }
+        })
+        .child(label)
 }
 
 fn home_tab_transition(content: AnyElement, tab: HomeTab) -> AnyElement {
@@ -2352,65 +2495,25 @@ pub fn render_engine_eq(app: &mut LokalApp, _window: &mut Window, cx: &mut Conte
                 )
                 .child(eq_sliders),
         )
-        // Enlarged 32-Band FFT Spectrum + Telemetry Row
+        // Enlarged 32-Band FFT Spectrum
         .child(
             div()
+                .p(px(18.0))
+                .rounded(px(16.0))
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.border)
                 .flex()
-                .flex_row()
-                .gap(px(16.0))
+                .flex_col()
+                .gap(px(12.0))
+                .child(section_label("REAL-TIME 32-BAND FFT SPECTRUM", p))
                 .child(
                     div()
-                        .flex_1()
-                        .p(px(18.0))
-                        .rounded(px(16.0))
-                        .bg(p.surface)
-                        .border_1()
-                        .border_color(p.border)
+                        .h(px(110.0))
                         .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .child(section_label("REAL-TIME 32-BAND FFT SPECTRUM", p))
-                        .child(
-                            div()
-                                .h(px(110.0))
-                                .flex()
-                                .items_end()
-                                .justify_center()
-                                .child(spectrum_bars(&app.snapshot.spectrum, p.accent, 10.0, 96.0, 4.0)),
-                        ),
-                )
-                .child(
-                    div()
-                        .w(px(340.0))
-                        .p(px(18.0))
-                        .rounded(px(16.0))
-                        .bg(p.surface)
-                        .border_1()
-                        .border_color(p.border)
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .child(section_label("NATIVE TELEMETRY", p))
-                        .child(stat_row("Process Memory (RSS)", format!("{:.1} MiB", app.telemetry.rss_mib), p))
-                        .child(stat_row("SQLite Load Time", format!("{:.1} ms", app.telemetry.db_load_ms), p))
-                        .child(stat_row("Window Ready Time", format!("{:.1} ms", app.telemetry.window_open_ms), p))
-                        .child(stat_row(
-                            "Database Mode",
-                            if app.telemetry.existing_db_attached {
-                                "Shared lokal.db (WAL)".into()
-                            } else {
-                                "Fresh lokal.db (WAL)".into()
-                            },
-                            p,
-                        ))
-                        .child(
-                            div()
-                                .pt(px(4.0))
-                                .text_size(px(10.5))
-                                .text_color(p.muted2)
-                                .truncate()
-                                .child(app.telemetry.db_path_display.clone()),
-                        ),
+                        .items_end()
+                        .justify_center()
+                        .child(spectrum_bars(&app.snapshot.spectrum, p.accent, 10.0, 96.0, 4.0)),
                 ),
         )
         // Output Devices
@@ -2519,65 +2622,7 @@ fn render_empty_onboarding(
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| this.pick_and_scan_folder(cx)))
                         .child("Select Music Folder"),
-                )
-                .child(
-                    div()
-                        .id("onboard-demo-track")
-                        .px(px(18.0))
-                        .py(px(10.0))
-                        .rounded(px(10.0))
-                        .bg(rgba(0xffffff1a))
-                        .border_1()
-                        .border_color(rgba(0xffffff33))
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(gpui::rgb(0xffffff))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgba(0xffffff2c)))
-                        .on_click(cx.listener(|this, _, _, cx| this.generate_demo_track(cx)))
-                        .child("▶ Play 24-bit Demo Track + Synced Lyrics"),
                 ),
-        )
-        .into_any_element()
-}
-
-fn kpi_card(
-    label: &'static str,
-    value: String,
-    sub: impl Into<SharedString>,
-    accent: gpui::Rgba,
-    p: ThemePalette,
-) -> AnyElement {
-    div()
-        .flex_1()
-        .p(px(14.0))
-        .rounded(px(14.0))
-        .bg(p.surface)
-        .border_1()
-        .border_color(p.border)
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .text_size(px(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.muted2)
-                .child(label),
-        )
-        .child(
-            div()
-                .text_size(px(22.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(accent)
-                .child(value),
-        )
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(p.muted)
-                .truncate()
-                .child(sub.into()),
         )
         .into_any_element()
 }
@@ -2613,26 +2658,6 @@ fn pipe_node(label: &'static str, value: String, p: ThemePalette) -> AnyElement 
             div()
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(p.text)
-                .child(value),
-        )
-        .into_any_element()
-}
-
-fn stat_row(label: &'static str, value: String, p: ThemePalette) -> AnyElement {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .py(px(4.0))
-        .border_b_1()
-        .border_color(p.border)
-        .child(div().text_size(px(12.0)).text_color(p.muted).child(label))
-        .child(
-            div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text)
                 .child(value),
         )

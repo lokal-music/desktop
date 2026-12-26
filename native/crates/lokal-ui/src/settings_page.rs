@@ -333,7 +333,6 @@ fn render_settings_appearance(
     let dyn_bg = app.settings.dynamic_backdrop;
     let greeting = app.settings.show_home_greeting;
     let compact = app.settings.compact_density;
-    let show_tel = app.settings.show_telemetry;
 
     let toggles = div()
         .flex()
@@ -390,23 +389,6 @@ fn render_settings_appearance(
                 this.save_settings();
                 cx.notify();
             })),
-        )
-        .child(
-            settings_toggle_pill(
-                "set-show-tel",
-                if show_tel {
-                    "● Performance Telemetry Chip: ON".into()
-                } else {
-                    "○ Performance Telemetry Chip: OFF".into()
-                },
-                show_tel,
-                p,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.settings.show_telemetry = !this.settings.show_telemetry;
-                this.save_settings();
-                cx.notify();
-            })),
         );
 
     div()
@@ -427,7 +409,7 @@ fn render_settings_appearance(
         ))
         .child(settings_card(
             "INTERFACE & DENSITY",
-            "Customize visual polish, row density, and optional developer telemetry.",
+            "Customize visual polish, greeting, and row density.",
             toggles.into_any_element(),
             p,
         ))

@@ -1,8 +1,9 @@
 use crate::app::{FullscreenMode, InspectorTab, LokalApp, NavPage, TextInputTarget};
 use crate::extra_pages;
 use crate::pages;
+use crate::icons;
 use crate::theme::{
-    ThemePalette, fullscreen_backdrop, inspector_backdrop, player_bar_backdrop, rgb_with_alpha,
+    ThemePalette, fullscreen_backdrop, inspector_backdrop, rgb_with_alpha,
 };
 use crate::wave3_pages;
 use crate::widgets::{
@@ -16,7 +17,6 @@ use gpui::{
 };
 use lokal_core::lyrics::{LyricsProvider, active_line_index};
 use lokal_core::model::{PlaybackStatus, RepeatMode, format_duration};
-use lokal_core::playlists::SmartPlaylistKind;
 
 pub fn render_root(
     app: &mut LokalApp,
@@ -256,9 +256,10 @@ pub fn render_root(
                         .flex()
                         .flex_col()
                         .overflow_hidden()
+                        .opacity(0.45 + 0.55 * app.page_fade_anim.clamp(0.0, 1.0))
                         .child(main_content),
                 )
-                .when(app.inspector_open, |d| d.child(render_inspector(app, p, cx))),
+                .when(app.inspector_anim > 0.01, |d| d.child(render_inspector(app, p, cx))),
         )
         .child(render_player_bar(app, p, cx));
 
@@ -360,9 +361,9 @@ fn render_top_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
     let search_focused = app.input_target == TextInputTarget::GlobalSearch;
     let search_text = if app.search_query.is_empty() {
         if search_focused {
-            "Type to filter library…|".to_string()
+            "What do you want to play? Or paste a link|".to_string()
         } else {
-            "Search tracks, albums, artists, genres…  (/ or Ctrl+K)".to_string()
+            "What do you want to play? Or paste a link".to_string()
         }
     } else if search_focused {
         format!("{}|", app.search_query)
@@ -376,16 +377,14 @@ fn render_top_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
         .as_ref()
         .map(|s| s.connected_devices().len())
         .unwrap_or(0);
-    let link_label = if remote_on && connected_n > 0 {
-        format!("📡 Link ({connected_n})")
-    } else if remote_on {
-        "📡 Link ON".to_string()
-    } else {
-        "📡 Link".to_string()
-    };
+    let active_dl = app
+        .downloads
+        .iter()
+        .filter(|j| matches!(j.status, lokal_core::online::DownloadStatus::Downloading))
+        .count();
 
     div()
-        .h(px(50.0))
+        .h(px(42.0))
         .w_full()
         .px(px(14.0))
         .bg(p.surface)
@@ -396,60 +395,22 @@ fn render_top_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
         .items_center()
         .justify_between()
         .gap(px(12.0))
-        // Left: Brand + Back/Forward + Downloads + Settings (1:1 Electron TitleBar.jsx)
+        // Left: Minimal Electron wordmark + Settings + Downloads
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                .child(if crate::app::EMBEDDED_LOGO_IS_REAL {
-                    gpui::img(app.logo_image.clone())
-                        .w(px(22.0))
-                        .h(px(22.0))
-                        .rounded(px(6.0))
-                        .into_any_element()
-                } else {
-                    crate::widgets::cd_brand_mark(24.0, p.accent)
-                })
+                .w(px(210.0))
+                .flex_shrink_0()
                 .child(
                     div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(p.text)
+                        .mr(px(4.0))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.muted)
                         .child("LOKAL MUSIC"),
-                )
-                .child(
-                    div()
-                        .id("top-nav-back")
-                        .w(px(26.0))
-                        .h(px(26.0))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(13.0))
-                        .text_color(if app.nav_back.is_empty() { p.muted2 } else { p.text })
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(p.surface2))
-                        .on_click(cx.listener(|this, _, _, cx| this.navigate_back(cx)))
-                        .child("‹"),
-                )
-                .child(
-                    div()
-                        .id("top-nav-fwd")
-                        .w(px(26.0))
-                        .h(px(26.0))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(13.0))
-                        .text_color(if app.nav_forward.is_empty() { p.muted2 } else { p.text })
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(p.surface2))
-                        .on_click(cx.listener(|this, _, _, cx| this.navigate_forward(cx)))
-                        .child("›"),
                 )
                 .child(
                     div()
@@ -457,29 +418,27 @@ fn render_top_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                         .w(px(28.0))
                         .h(px(28.0))
                         .rounded_full()
+                        .bg(if app.page == NavPage::Settings {
+                            p.accent_dim
+                        } else {
+                            rgba(0x00000000)
+                        })
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(14.0))
-                        .text_color(if app.page == NavPage::Settings {
-                            p.accent
-                        } else {
-                            p.muted
-                        })
                         .cursor_pointer()
-                        .hover(move |s| s.bg(p.surface2).text_color(p.text))
+                        .hover(move |s| s.bg(p.surface2))
                         .on_click(cx.listener(|this, _, _, cx| this.navigate(NavPage::Settings, cx)))
-                        .child("⚙"),
+                        .child(icons::icon(
+                            icons::SETTINGS,
+                            15.0,
+                            if app.page == NavPage::Settings { p.accent } else { p.muted },
+                        )),
                 )
-                .child({
-                    let active_dl = app
-                        .downloads
-                        .iter()
-                        .filter(|j| matches!(j.status, lokal_core::online::DownloadStatus::Downloading))
-                        .count();
+                .child(
                     div()
                         .id("top-downloads-btn")
-                        .px(px(8.0))
+                        .px(px(6.0))
                         .h(px(28.0))
                         .rounded_full()
                         .bg(if app.show_downloads_popover || active_dl > 0 {
@@ -491,10 +450,8 @@ fn render_top_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                         .flex_row()
                         .items_center()
                         .gap(px(4.0))
-                        .text_size(px(12.0))
-                        .text_color(if active_dl > 0 { p.accent } else { p.muted })
                         .cursor_pointer()
-                        .hover(move |s| s.bg(p.surface2).text_color(p.text))
+                        .hover(move |s| s.bg(p.surface2))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -504,14 +461,23 @@ fn render_top_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                                 cx.notify();
                             }),
                         )
-                        .child(if active_dl > 0 {
-                            format!("↓ {active_dl}")
-                        } else {
-                            "↓".to_string()
-                        })
-                }),
+                        .child(icons::icon(
+                            icons::DOWNLOAD,
+                            14.5,
+                            if active_dl > 0 || app.show_downloads_popover { p.accent } else { p.muted },
+                        ))
+                        .when(active_dl > 0, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(p.accent)
+                                    .child(format!("{active_dl}")),
+                            )
+                        }),
+                ),
         )
-        // Center: Home pill + Search Input + Shuffle
+        // Center: Home circle + clean omnibox with inline Flow button + Cast + Link
         .child(
             div()
                 .flex()
@@ -521,36 +487,38 @@ fn render_top_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                 .child(
                     div()
                         .id("top-home-btn")
-                        .w(px(32.0))
-                        .h(px(32.0))
-                        .rounded(px(999.0))
-                        .bg(p.surface2)
+                        .w(px(30.0))
+                        .h(px(30.0))
+                        .rounded_full()
+                        .bg(if app.page == NavPage::Home { p.surface3 } else { p.surface2 })
                         .border_1()
                         .border_color(p.border)
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(13.0))
-                        .text_color(p.text)
                         .cursor_pointer()
                         .hover(move |s| s.bg(p.surface3))
                         .on_click(cx.listener(|this, _, _, cx| this.navigate(NavPage::Home, cx)))
-                        .child("⌂"),
+                        .child(icons::icon(
+                            icons::HOME,
+                            14.5,
+                            if app.page == NavPage::Home { p.text } else { p.muted },
+                        )),
                 )
                 .child(
                     div()
                         .id("top-search-box")
-                        .w(px(400.0))
-                        .h(px(34.0))
-                        .px(px(14.0))
-                        .rounded(px(999.0))
+                        .w(px(420.0))
+                        .h(px(30.0))
+                        .pl(px(12.0))
+                        .pr(px(6.0))
+                        .rounded_full()
                         .bg(p.surface2)
                         .border_1()
                         .border_color(if search_focused { p.accent } else { p.border })
                         .flex()
                         .flex_row()
                         .items_center()
-                        .justify_between()
                         .gap(px(8.0))
                         .cursor_text()
                         .on_mouse_down(
@@ -563,11 +531,12 @@ fn render_top_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                                 cx.notify();
                             }),
                         )
+                        .child(icons::icon(icons::SEARCH, 13.5, p.muted))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(12.5))
+                                .text_size(px(12.0))
                                 .text_color(if app.search_query.is_empty() {
                                     p.muted
                                 } else {
@@ -580,9 +549,14 @@ fn render_top_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                             d.child(
                                 div()
                                     .id("clear-search-btn")
-                                    .text_size(px(12.0))
-                                    .text_color(p.muted)
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
                                     .cursor_pointer()
+                                    .hover(move |s| s.bg(p.surface3))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
@@ -592,141 +566,132 @@ fn render_top_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                                             cx.notify();
                                         }),
                                     )
-                                    .child("✕"),
+                                    .child(icons::icon(icons::CLOSE, 11.0, p.muted)),
                             )
-                        }),
+                        })
+                        .child(div().w(px(1.0)).h(px(16.0)).bg(p.border))
+                        .child(
+                            div()
+                                .id("top-flow-btn")
+                                .w(px(24.0))
+                                .h(px(24.0))
+                                .rounded_full()
+                                .bg(if app.flow_active { p.accent_dim } else { rgba(0x00000000) })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.surface3))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.start_flow_session(cx);
+                                    }),
+                                )
+                                .child(icons::icon(
+                                    icons::SHUFFLE,
+                                    13.0,
+                                    if app.flow_active { p.accent } else { p.muted },
+                                )),
+                        ),
                 )
                 .child(
                     div()
-                        .id("top-flow-btn")
-                        .px(px(10.0))
-                        .h(px(32.0))
-                        .rounded(px(999.0))
-                        .bg(if app.flow_active { p.accent_dim } else { p.surface2 })
-                        .border_1()
-                        .border_color(if app.flow_active { p.accent } else { p.border })
+                        .id("top-cast-btn")
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded_full()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(if app.flow_active { p.accent } else { p.muted })
                         .cursor_pointer()
-                        .hover(move |s| s.bg(p.surface3).text_color(p.text))
+                        .hover(move |s| s.bg(p.surface2))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.start_flow_session(cx);
+                            this.navigate(NavPage::CastRemote, cx);
                         }))
-                        .flex_row()
-                        .gap(px(5.0))
-                        .when(app.flow_active || app.settings.automix_enabled, |d| {
-                            d.child(crate::widgets::mixing_mark(app.anim_clock, p.accent))
-                        })
-                        .child("∞ Flow"),
-                ),
-        )
-        // Right: Opt-in Telemetry + Devices/Link Popover + Theme Switcher + Inspector Toggle
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .when(app.settings.show_telemetry, |d| {
-                    d.child(
-                        div()
-                            .id("telemetry-chip")
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .rounded(px(999.0))
-                            .bg(p.surface2)
-                            .border_1()
-                            .border_color(p.border)
-                            .text_size(px(11.0))
-                            .text_color(p.muted)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(p.surface3).text_color(p.text))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.navigate(NavPage::EngineEq, cx)
-                            }))
-                            .child(format!(
-                                "⚡ {:.0} ms · {:.0} MiB",
-                                app.telemetry.window_open_ms, app.telemetry.rss_mib
-                            )),
-                    )
-                })
+                        .child(icons::icon(
+                            icons::CAST,
+                            14.5,
+                            if app.page == NavPage::CastRemote { p.accent } else { p.muted },
+                        )),
+                )
                 .child(
                     div()
                         .id("top-devices-popover-btn")
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(999.0))
-                        .bg(if remote_on || app.show_devices_popover {
+                        .px(px(6.0))
+                        .h(px(28.0))
+                        .rounded_full()
+                        .bg(if app.show_devices_popover {
                             p.accent_dim
                         } else {
-                            p.surface2
+                            rgba(0x00000000)
                         })
-                        .border_1()
-                        .border_color(if remote_on || app.show_devices_popover {
-                            p.accent
-                        } else {
-                            p.border
-                        })
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if remote_on { p.accent } else { p.text })
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
                         .cursor_pointer()
+                        .hover(move |s| s.bg(p.surface2))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.context_menu = None;
+                                this.show_downloads_popover = false;
                                 this.show_devices_popover = !this.show_devices_popover;
                                 cx.notify();
                             }),
                         )
-                        .child(link_label),
-                )
+                        .child(icons::icon(
+                            icons::SMARTPHONE,
+                            14.5,
+                            if remote_on || app.show_devices_popover {
+                                p.accent
+                            } else {
+                                p.muted
+                            },
+                        ))
+                        .when(connected_n > 0, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(p.accent)
+                                    .child(format!("{connected_n}")),
+                            )
+                        }),
+                ),
+        )
+        // Right: Quiet Discord icon balancing the 3-column Electron header
+        .child(
+            div()
+                .w(px(210.0))
+                .flex_shrink_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .gap(px(6.0))
                 .child(
                     div()
-                        .id("theme-cycle-btn")
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(999.0))
-                        .bg(p.surface2)
-                        .border_1()
-                        .border_color(p.border)
-                        .text_size(px(11.0))
-                        .text_color(p.text)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(p.surface3))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.theme = this.theme.next();
-                            this.save_settings();
-                            cx.notify();
-                        }))
-                        .child(format!("◐ {}", app.theme.name())),
-                )
-                .child(
-                    div()
-                        .id("toggle-inspector-top")
-                        .w(px(30.0))
-                        .h(px(30.0))
-                        .rounded(px(8.0))
-                        .bg(if app.inspector_open { p.accent_dim } else { p.surface2 })
-                        .border_1()
-                        .border_color(if app.inspector_open { p.accent } else { p.border })
+                        .id("top-discord-btn")
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded_full()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(12.0))
-                        .text_color(if app.inspector_open { p.accent } else { p.muted })
                         .cursor_pointer()
+                        .hover(move |s| s.bg(p.surface2))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.inspector_open = !this.inspector_open;
-                            this.save_settings();
-                            cx.notify();
+                            this.copy_to_clipboard(
+                                "https://discord.com/invite/8bUGWChwpG".into(),
+                                "Copied Discord invite URL",
+                                cx,
+                            );
                         }))
-                        .child("◫"),
+                        .child(icons::icon(icons::DISCORD, 15.0, p.muted)),
                 ),
         )
         .into_any_element()
@@ -1076,66 +1041,96 @@ fn render_context_menu(
 }
 
 fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -> AnyElement {
-    let collapsed = app.settings.sidebar_collapsed;
-    // Exact Electron 22.0 sidebar order (`src/sidebarNav.js`)
-    let primary_nav: [(&'static str, &'static str, NavPage); 8] = [
-        ("⌂", "Home", NavPage::Home),
-        ("♫", "Library", NavPage::Library),
-        ("▮", "Recap", NavPage::Recap),
-        ("◎", "Albums", NavPage::Albums),
-        ("◆", "Genres", NavPage::Genres),
-        ("◌", "Stations", NavPage::Radio),
-        ("◉", "Artists", NavPage::Artists),
-        ("◈", "Quality", NavPage::AudioQuality),
-    ];
-    let more_nav: [(&'static str, &'static str, NavPage); 4] = [
-        ("↓", "Online & Downloads", NavPage::Online),
-        ("⎚", "Cast & Remote", NavPage::CastRemote),
-        ("⚡", "Engine & EQ", NavPage::EngineEq),
-        ("⚙", "Settings", NavPage::Settings),
+    let collapsed = app.sidebar_anim_width < 110.0;
+    let primary_nav: [(&'static [u8], &'static str, NavPage); 8] = [
+        (icons::HOME, "Home", NavPage::Home),
+        (icons::LIBRARY, "Library", NavPage::Library),
+        (icons::BAR_CHART, "Recap", NavPage::Recap),
+        (icons::DISC, "Albums", NavPage::Albums),
+        (icons::TAGS, "Genres", NavPage::Genres),
+        (icons::RADIO, "Stations", NavPage::Radio),
+        (icons::USERS, "Artists", NavPage::Artists),
+        (icons::WAVEFORM, "Quality", NavPage::AudioQuality),
     ];
 
     let mut nav_col = div().flex().flex_col().gap(px(2.0));
+    // Brand row: CD mark + LOKAL + collapse icon
     nav_col = nav_col.child(
         div()
-            .id("sidebar-collapse-btn")
-            .px(px(if collapsed { 0.0 } else { 11.0 }))
-            .py(px(5.0))
-            .rounded(px(8.0))
+            .px(px(if collapsed { 0.0 } else { 8.0 }))
+            .pb(px(10.0))
             .flex()
             .flex_row()
             .items_center()
-            .justify_center()
+            .when(collapsed, |d| d.justify_center())
             .when(!collapsed, |d| d.justify_between())
-            .text_size(px(10.5))
-            .font_weight(FontWeight::BOLD)
-            .text_color(p.muted2)
-            .cursor_pointer()
-            .hover(move |s| s.bg(p.surface2).text_color(p.text))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.settings.sidebar_collapsed = !this.settings.sidebar_collapsed;
-                this.save_settings();
-                cx.notify();
-            }))
-            .when(!collapsed, |d| d.child("NAVIGATION"))
-            .child(if collapsed { "⇥" } else { "⇤" }),
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .when(!collapsed, |d| {
+                        d.child(if crate::app::EMBEDDED_LOGO_IS_REAL {
+                            gpui::img(app.logo_image.clone())
+                                .w(px(22.0))
+                                .h(px(22.0))
+                                .rounded_full()
+                                .into_any_element()
+                        } else {
+                            crate::widgets::cd_brand_mark(22.0, p.accent)
+                        })
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.text)
+                                .child("LOKAL"),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("sidebar-collapse-btn")
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(p.surface2))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.sidebar_collapsed = !this.settings.sidebar_collapsed;
+                        this.save_settings();
+                        cx.notify();
+                    }))
+                    .child(icons::icon(
+                        if app.settings.sidebar_collapsed {
+                            icons::PANEL_LEFT_OPEN
+                        } else {
+                            icons::PANEL_LEFT_CLOSE
+                        },
+                        15.0,
+                        p.muted,
+                    )),
+            ),
     );
 
-    for (idx, (icon, label, page)) in primary_nav.into_iter().enumerate() {
-        let active = app.page == page;
+    for (idx, (svg_icon, label, page)) in primary_nav.into_iter().enumerate() {
+        let active = app.page == page
+            || (page == NavPage::Artists && matches!(app.page, NavPage::ArtistDetail(_)))
+            || (page == NavPage::Albums && matches!(app.page, NavPage::AlbumDetail(_)))
+            || (page == NavPage::Genres && matches!(app.page, NavPage::GenreDetail(_)));
         let page_target = page.clone();
         nav_col = nav_col.child(
             div()
                 .id(("nav-item", idx))
-                .px(px(if collapsed { 0.0 } else { 11.0 }))
-                .py(px(if app.settings.compact_density { 5.0 } else { 6.5 }))
-                .rounded(px(9.0))
+                .px(px(if collapsed { 0.0 } else { 10.0 }))
+                .py(px(if app.settings.compact_density { 5.5 } else { 7.5 }))
+                .rounded(px(8.0))
                 .bg(if active { p.accent_dim } else { rgba(0x00000000) })
-                .text_color(if active { p.accent } else { p.muted })
-                .hover(move |s| {
-                    s.bg(if active { p.accent_dim } else { p.surface2 })
-                        .text_color(if active { p.accent } else { p.text })
-                })
+                .hover(move |s| s.bg(if active { p.accent_dim } else { p.surface2 }))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.navigate(page_target.clone(), cx);
@@ -1144,82 +1139,22 @@ fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                 .flex_row()
                 .items_center()
                 .when(collapsed, |d| d.justify_center())
-                .gap(px(9.0))
-                .child(div().w(px(15.0)).flex().justify_center().text_size(px(13.0)).child(icon))
+                .gap(px(11.0))
+                .child(icons::icon(svg_icon, 15.0, if active { p.accent } else { p.muted }))
                 .when(!collapsed, |d| {
                     d.child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(13.0))
                             .font_weight(if active {
                                 FontWeight::SEMIBOLD
                             } else {
                                 FontWeight::MEDIUM
                             })
+                            .text_color(if active { p.accent } else { p.muted })
                             .child(label),
                     )
                 }),
         );
-    }
-
-    if !collapsed {
-        nav_col = nav_col.child(
-            div()
-                .id("sidebar-more-toggle")
-                .px(px(11.0))
-                .py(px(5.0))
-                .rounded(px(8.0))
-                .text_size(px(11.5))
-                .text_color(p.muted2)
-                .cursor_pointer()
-                .hover(move |s| s.bg(p.surface2).text_color(p.text))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.sidebar_more_open = !this.sidebar_more_open;
-                    cx.notify();
-                }))
-                .child(if app.sidebar_more_open { "▾ Less tools" } else { "▸ More tools (Online, Link, EQ)" }),
-        );
-    }
-
-    if collapsed || app.sidebar_more_open {
-        for (idx, (icon, label, page)) in more_nav.into_iter().enumerate() {
-            let active = app.page == page;
-            let page_target = page.clone();
-            nav_col = nav_col.child(
-                div()
-                    .id(("nav-more-item", idx))
-                    .px(px(if collapsed { 0.0 } else { 11.0 }))
-                    .py(px(if app.settings.compact_density { 4.5 } else { 5.5 }))
-                    .rounded(px(9.0))
-                    .bg(if active { p.accent_dim } else { rgba(0x00000000) })
-                    .text_color(if active { p.accent } else { p.muted })
-                    .hover(move |s| {
-                        s.bg(if active { p.accent_dim } else { p.surface2 })
-                            .text_color(if active { p.accent } else { p.text })
-                    })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.navigate(page_target.clone(), cx);
-                    }))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .when(collapsed, |d| d.justify_center())
-                    .gap(px(9.0))
-                    .child(div().w(px(15.0)).flex().justify_center().text_size(px(12.5)).child(icon))
-                    .when(!collapsed, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(if active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .child(label),
-                        )
-                    }),
-            );
-        }
     }
 
     let mut pl_col = div()
@@ -1229,14 +1164,14 @@ fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(px(3.0));
+        .gap(px(2.0));
 
     // Liked Songs
     let liked_active = app.page == NavPage::Liked;
     pl_col = pl_col.child(
         div()
             .id("nav-liked-songs")
-            .px(px(10.0))
+            .px(px(8.0))
             .py(px(6.0))
             .rounded(px(8.0))
             .bg(if liked_active { p.accent_dim } else { rgba(0x00000000) })
@@ -1246,76 +1181,29 @@ fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(10.0))
             .child(
                 div()
-                    .w(px(22.0))
-                    .h(px(22.0))
-                    .rounded(px(5.0))
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .rounded(px(6.0))
                     .bg(p.accent_dim)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(11.0))
-                    .text_color(p.accent)
-                    .child("♥"),
+                    .child(icons::icon(icons::HEART_FILLED, 13.0, p.accent)),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.0))
+                    .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if liked_active { p.accent } else { p.text })
                     .truncate()
-                    .child(format!("Liked Songs ({})", app.library.stats.liked_count)),
+                    .child("Liked Songs"),
             ),
     );
-
-    // Smart Playlists
-    for (sidx, kind) in SmartPlaylistKind::ALL.iter().enumerate() {
-        let active = app.page == NavPage::SmartPlaylist(*kind);
-        let k_copy = *kind;
-        pl_col = pl_col.child(
-            div()
-                .id(("nav-smart-pl", sidx))
-                .px(px(10.0))
-                .py(px(5.0))
-                .rounded(px(8.0))
-                .bg(if active { p.accent_dim } else { rgba(0x00000000) })
-                .hover(move |s| s.bg(if active { p.accent_dim } else { p.surface2 }))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.navigate(NavPage::SmartPlaylist(k_copy), cx);
-                }))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w(px(22.0))
-                        .h(px(22.0))
-                        .rounded(px(5.0))
-                        .bg(p.surface2)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(10.5))
-                        .text_color(p.purple)
-                        .child(kind.icon()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(12.0))
-                        .text_color(if active { p.accent } else { p.muted })
-                        .truncate()
-                        .child(kind.title()),
-                ),
-        );
-    }
 
     if app.input_target == TextInputTarget::NewPlaylist {
         let preview = if app.new_playlist_name.is_empty() {
@@ -1352,7 +1240,7 @@ fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
         pl_col = pl_col.child(
             div()
                 .id(("nav-pl", idx))
-                .px(px(10.0))
+                .px(px(8.0))
                 .py(px(5.0))
                 .rounded(px(8.0))
                 .bg(if active { p.accent_dim } else { rgba(0x00000000) })
@@ -1364,13 +1252,13 @@ fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(8.0))
-                .child(artwork_box(pl.cover_path.as_deref(), 22.0, 5.0, tint, p))
+                .gap(px(10.0))
+                .child(artwork_box(pl.cover_path.as_deref(), 28.0, 5.0, tint, p))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.0))
+                        .text_size(px(12.5))
                         .text_color(if active { p.accent } else { p.muted })
                         .truncate()
                         .child(name),
@@ -1379,18 +1267,19 @@ fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
     }
 
     div()
-        .w(px(if collapsed { 66.0 } else { app.settings.sidebar_width.clamp(190.0, 320.0) }))
+        .w(px(app.sidebar_anim_width.round()))
         .flex_shrink_0()
         .h_full()
+        .overflow_hidden()
         .bg(p.surface)
         .border_r_1()
         .border_color(p.border)
-        .px(px(if collapsed { 8.0 } else { 11.0 }))
-        .pt(px(10.0))
-        .pb(px(96.0))
+        .px(px(if collapsed { 8.0 } else { 10.0 }))
+        .pt(px(12.0))
+        .pb(px(12.0))
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(12.0))
         .child(nav_col)
         .when(!collapsed, |d| {
             d.child(div().h(px(1.0)).w_full().bg(p.border))
@@ -1403,16 +1292,49 @@ fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(p.muted2)
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.muted)
                                 .child("PLAYLISTS"),
                         )
                         .child(
                             div()
                                 .flex()
                                 .flex_row()
-                                .gap(px(4.0))
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .id("sidebar-pl-search-toggle")
+                                        .w(px(22.0))
+                                        .h(px(22.0))
+                                        .rounded(px(6.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(p.surface2))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.playlist_filter_open = !this.playlist_filter_open;
+                                                if this.playlist_filter_open {
+                                                    this.input_target = TextInputTarget::PlaylistFilter;
+                                                } else {
+                                                    this.playlist_filter_query.clear();
+                                                    if this.input_target == TextInputTarget::PlaylistFilter {
+                                                        this.input_target = TextInputTarget::None;
+                                                    }
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(icons::icon(
+                                            icons::SEARCH,
+                                            13.0,
+                                            if app.playlist_filter_open { p.accent } else { p.muted },
+                                        )),
+                                )
                                 .child(
                                     div()
                                         .id("import-m3u-sidebar")
@@ -1422,12 +1344,10 @@ fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .text_size(px(12.0))
-                                        .text_color(p.muted)
                                         .cursor_pointer()
-                                        .hover(move |s| s.bg(p.surface2).text_color(p.accent))
+                                        .hover(move |s| s.bg(p.surface2))
                                         .on_click(cx.listener(|this, _, _, cx| this.import_m3u_playlist(cx)))
-                                        .child("↓"),
+                                        .child(icons::icon(icons::IMPORT, 13.0, p.muted)),
                                 )
                                 .child(
                                     div()
@@ -1438,10 +1358,8 @@ fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .text_size(px(14.0))
-                                        .text_color(p.muted)
                                         .cursor_pointer()
-                                        .hover(move |s| s.bg(p.surface2).text_color(p.accent))
+                                        .hover(move |s| s.bg(p.surface2))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, _, cx| {
@@ -1451,11 +1369,11 @@ fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                                                 cx.notify();
                                             }),
                                         )
-                                        .child("+"),
+                                        .child(icons::icon(icons::PLUS, 14.0, p.muted)),
                                 ),
                         ),
                 )
-                .child({
+                .when(app.playlist_filter_open || !app.playlist_filter_query.is_empty(), |d| {
                     let pf_focused = app.input_target == TextInputTarget::PlaylistFilter;
                     let pf_txt = if app.playlist_filter_query.is_empty() {
                         if pf_focused { "Filter playlists…|".into() } else { "Filter playlists…".into() }
@@ -1464,30 +1382,32 @@ fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                     } else {
                         app.playlist_filter_query.clone()
                     };
-                    div()
-                        .id("sidebar-pl-filter")
-                        .mx(px(4.0))
-                        .h(px(26.0))
-                        .px(px(9.0))
-                        .rounded(px(7.0))
-                        .bg(p.surface2)
-                        .border_1()
-                        .border_color(if pf_focused { p.accent } else { p.border })
-                        .flex()
-                        .items_center()
-                        .text_size(px(11.0))
-                        .text_color(if app.playlist_filter_query.is_empty() { p.muted2 } else { p.text })
-                        .cursor_text()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.input_target = TextInputTarget::PlaylistFilter;
-                                this.text_selected_all = false;
-                                cx.notify();
-                            }),
-                        )
-                        .child(pf_txt)
+                    d.child(
+                        div()
+                            .id("sidebar-pl-filter")
+                            .mx(px(4.0))
+                            .h(px(26.0))
+                            .px(px(9.0))
+                            .rounded(px(7.0))
+                            .bg(p.surface2)
+                            .border_1()
+                            .border_color(if pf_focused { p.accent } else { p.border })
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.0))
+                            .text_color(if app.playlist_filter_query.is_empty() { p.muted2 } else { p.text })
+                            .cursor_text()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.input_target = TextInputTarget::PlaylistFilter;
+                                    this.text_selected_all = false;
+                                    cx.notify();
+                                }),
+                            )
+                            .child(pf_txt),
+                    )
                 })
                 .child(pl_col)
         })
@@ -1530,19 +1450,21 @@ fn render_inspector(app: &mut LokalApp, p: ThemePalette, cx: &mut Context<LokalA
     };
 
     div()
-        .w(px(312.0))
+        .w(px((312.0 * app.inspector_anim).round()))
         .flex_shrink_0()
         .h_full()
+        .overflow_hidden()
+        .opacity(app.inspector_anim.clamp(0.0, 1.0))
         .border_l_1()
         .border_color(p.border)
         .bg(inspector_backdrop(
-            app.current_dominant,
+            app.displayed_dominant,
             p,
             app.settings.dynamic_backdrop,
         ))
         .px(px(16.0))
         .pt(px(14.0))
-        .pb(px(98.0))
+        .pb(px(16.0))
         .flex()
         .flex_col()
         .gap(px(12.0))
@@ -1556,15 +1478,20 @@ fn render_inspector(app: &mut LokalApp, p: ThemePalette, cx: &mut Context<LokalA
                 .child(
                     div()
                         .id("close-inspector-btn")
-                        .text_size(px(13.0))
-                        .text_color(p.muted)
+                        .w(px(24.0))
+                        .h(px(24.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .cursor_pointer()
+                        .hover(move |s| s.bg(p.surface2))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.inspector_open = false;
                             this.save_settings();
                             cx.notify();
                         }))
-                        .child("›"),
+                        .child(icons::icon(icons::CHEVRON_RIGHT, 14.0, p.muted)),
                 ),
         )
         .child(body)
@@ -1633,22 +1560,9 @@ fn render_inspector_details(
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(8.0))
+            .gap(px(6.0))
             .child(div().text_size(px(13.0)).text_color(p.muted).child("Nothing playing yet"))
-            .child(
-                div()
-                    .id("insp-demo-btn")
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .rounded(px(8.0))
-                    .bg(p.accent)
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(p.accent_fg)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.generate_demo_track(cx)))
-                    .child("▶ Play 24-bit Demo Track"),
-            )
+            .child(div().text_size(px(11.5)).text_color(p.muted2).child("Select any track to start listening."))
             .into_any_element();
     };
     let Some(track) = app.library.tracks.get(track_idx) else {
@@ -2482,13 +2396,12 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
     };
     let vol_ratio = (raw_vol / max_vol).clamp(0.0, 1.0);
     let vol_pct = (raw_vol * 100.0).round() as u32;
-    let speed = app.settings.playback_speed;
     let sleep_rem = app.sleep_timer_remaining_secs();
 
     let (title, artist, art, tier, liked, track_idx_opt) = if let Some(ref st) = app.active_station {
         (
             st.name.clone(),
-            format!("● LIVE RADIO · {}", st.country),
+            format!("LIVE RADIO · {}", st.country),
             None,
             None,
             false,
@@ -2505,8 +2418,8 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
         )
     } else {
         (
-            "Ready to Play".to_string(),
-            "Lokal Native Rust Engine".to_string(),
+            "No Track Playing".to_string(),
+            "Choose a song to listen".to_string(),
             None,
             None,
             false,
@@ -2515,37 +2428,36 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
     };
 
     div()
-        .absolute()
-        .bottom(px(12.0))
-        .left(px(14.0))
-        .right(px(14.0))
-        .h(px(78.0))
+        .id("player-bar")
+        .w_full()
+        .h(px(76.0))
+        .flex_shrink_0()
         .px(px(16.0))
-        .rounded(px(18.0))
-        .bg(player_bar_backdrop(
-            app.displayed_dominant,
-            p,
-            app.settings.dynamic_backdrop,
-        ))
-        .border_1()
-        .border_color(rgba(0xffffff22))
+        .bg(p.surface)
+        .border_t_1()
+        .border_color(p.border)
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
         .gap(px(16.0))
-        // Left: Now Playing Info (Title -> Album, Artist -> Artist)
+        // Left: Artwork + Title/Artist/Quality + Like / Add to Playlist / Signal Path
         .child(
             div()
-                .w(px(278.0))
+                .w(px(320.0))
                 .flex_shrink_0()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(11.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .id("bar-art-fs")
+                        .flex_shrink_0()
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.current_track().is_some() || this.active_station.is_some() {
@@ -2553,7 +2465,7 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
                                 cx.notify();
                             }
                         }))
-                        .child(artwork_box(art.as_deref(), 50.0, 10.0, app.current_dominant, p)),
+                        .child(artwork_box(art.as_deref(), 48.0, 6.0, app.current_dominant, p)),
                 )
                 .child(
                     div()
@@ -2565,7 +2477,7 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
                         .child(
                             div()
                                 .id("bar-track-title")
-                                .text_size(px(13.5))
+                                .text_size(px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text)
                                 .truncate()
@@ -2576,7 +2488,7 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
                                             this.navigate_to_track_album(tidx, cx);
                                         }))
                                 })
-                                .child(crate::widgets::marquee_display(&title, 28, app.anim_clock)),
+                                .child(title),
                         )
                         .child({
                             if is_live {
@@ -2595,22 +2507,22 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(4.0))
+                                    .gap(px(2.0))
                                     .overflow_hidden();
                                 for (ai, part) in parts.iter().enumerate() {
                                     if ai > 0 {
                                         row = row.child(
                                             div()
-                                                .text_size(px(11.5))
+                                                .text_size(px(11.0))
                                                 .text_color(p.muted2)
-                                                .child(","),
+                                                .child(", "),
                                         );
                                     }
                                     let name_click = part.clone();
                                     row = row.child(
                                         div()
                                             .id(("bar-artist-link", ai))
-                                            .text_size(px(11.5))
+                                            .text_size(px(11.0))
                                             .text_color(p.muted)
                                             .cursor_pointer()
                                             .hover(move |s| s.text_color(p.text))
@@ -2623,14 +2535,13 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
                                 row.into_any_element()
                             }
                         })
-                        .child(
-                            div()
-                                .pt(px(2.0))
-                                .flex()
-                                .flex_row()
-                                .gap(px(5.0))
-                                .when_some(tier, |d, q| {
-                                    d.child(
+                        .when_some(tier, |d, q| {
+                            d.child(
+                                div()
+                                    .pt(px(1.0))
+                                    .flex()
+                                    .flex_row()
+                                    .child(
                                         div()
                                             .id("bar-quality-pipeline-btn")
                                             .cursor_pointer()
@@ -2639,139 +2550,190 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
                                                 cx.notify();
                                             }))
                                             .child(quality_badge(q, p)),
-                                    )
-                                })
-                                .when((speed - 1.0).abs() > 0.02 && !is_live, |d| {
-                                    d.child(
-                                        div()
-                                            .px(px(6.0))
-                                            .py(px(1.5))
-                                            .rounded(px(999.0))
-                                            .bg(p.accent_dim)
-                                            .text_size(px(9.5))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(p.accent)
-                                            .child(format!("{speed}×")),
-                                    )
-                                }),
-                        ),
+                                    ),
+                            )
+                        }),
                 )
                 .when_some(track_idx_opt, |d, tidx| {
                     let burst = app.like_burst_progress();
                     d.child(
                         div()
-                            .relative()
+                            .flex_shrink_0()
                             .flex()
+                            .flex_row()
                             .items_center()
-                            .justify_center()
-                            .when(burst > 0.0, |el| {
-                                el.child(
-                                    div()
-                                        .absolute()
-                                        .child(crate::widgets::like_burst_dots(burst, p.accent)),
-                                )
-                            })
+                            .gap(px(8.0))
                             .child(
                                 div()
-                                    .id("bar-like-btn")
-                                    .text_size(px(16.0))
-                                    .text_color(if liked { p.accent } else { p.muted })
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(burst > 0.0, |el| {
+                                        el.child(
+                                            div()
+                                                .absolute()
+                                                .child(crate::widgets::like_burst_dots(
+                                                    burst, p.accent,
+                                                )),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id("bar-like-btn")
+                                            .p(px(4.0))
+                                            .rounded(px(6.0))
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(p.surface2))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_like(tidx, cx);
+                                            }))
+                                            .child(icons::icon(
+                                                if liked {
+                                                    icons::HEART_FILLED
+                                                } else {
+                                                    icons::HEART
+                                                },
+                                                15.0,
+                                                if liked { p.accent } else { p.muted },
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("bar-add-pl-btn")
+                                    .p(px(4.0))
+                                    .rounded(px(6.0))
                                     .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_like(tidx, cx)))
-                                    .child(if liked { "♥" } else { "♡" }),
+                                    .hover(move |s| s.bg(p.surface2))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.inspector_open = true;
+                                        this.inspector_tab = InspectorTab::Details;
+                                        this.show_add_to_playlist = !this.show_add_to_playlist;
+                                        this.save_settings();
+                                        cx.notify();
+                                    }))
+                                    .child(icons::icon(icons::PLUS, 15.0, p.muted)),
+                            )
+                            .child(
+                                div()
+                                    .id("bar-signal-btn")
+                                    .p(px(4.0))
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(p.surface2))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_pipeline_modal = true;
+                                        cx.notify();
+                                    }))
+                                    .child(icons::icon(icons::WAVEFORM, 15.0, p.muted)),
                             ),
                     )
                 }),
         )
-        // Center: Transport + Drag-to-Scrub Progress Bar
+        // Center: Clean Electron Transport + 4px Seekbar with White Thumb
         .child(
             div()
                 .flex_1()
-                .max_w(px(500.0))
+                .max_w(px(540.0))
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(5.0))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(18.0))
+                        .gap(px(16.0))
                         .child(
                             div()
                                 .id("btn-shuffle")
-                                .text_size(px(14.0))
-                                .text_color(if app.queue.shuffle { p.accent } else { p.muted })
+                                .p(px(4.0))
+                                .rounded(px(6.0))
                                 .cursor_pointer()
+                                .hover(move |s| s.bg(p.surface2))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.toggle_shuffle(cx);
                                 }))
-                                .child("⇄"),
+                                .child(icons::icon(
+                                    icons::SHUFFLE,
+                                    15.0,
+                                    if app.queue.shuffle { p.accent } else { p.muted },
+                                )),
                         )
                         .child(
                             div()
                                 .id("btn-prev")
-                                .text_size(px(16.0))
-                                .text_color(p.text)
+                                .p(px(4.0))
+                                .rounded(px(6.0))
                                 .cursor_pointer()
+                                .hover(move |s| s.bg(p.surface2))
                                 .on_click(cx.listener(|this, _, _, cx| this.play_previous(cx)))
-                                .child("⏮"),
+                                .child(icons::icon(icons::SKIP_BACK, 16.0, p.text)),
                         )
                         .child(
                             div()
                                 .id("btn-play-pause")
-                                .w(px(38.0))
-                                .h(px(38.0))
+                                .w(px(36.0))
+                                .h(px(36.0))
                                 .rounded_full()
                                 .bg(if app.flow_active {
                                     crate::theme::flow_orb_gradient(p.accent)
                                 } else {
                                     p.accent.into()
                                 })
-                                .text_color(if app.flow_active {
-                                    rgb(0xffffff)
-                                } else {
-                                    p.accent_fg
-                                })
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::BOLD)
+                                .hover(|s| s.opacity(0.92))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_play_pause(cx)))
-                                .child(if is_playing { "❚❚" } else { "▶" }),
+                                .child(icons::icon(
+                                    if is_playing { icons::PAUSE } else { icons::PLAY },
+                                    16.0,
+                                    if app.flow_active {
+                                        rgb(0xffffff)
+                                    } else {
+                                        p.accent_fg
+                                    },
+                                )),
                         )
                         .child(
                             div()
                                 .id("btn-next")
-                                .text_size(px(16.0))
-                                .text_color(p.text)
+                                .p(px(4.0))
+                                .rounded(px(6.0))
                                 .cursor_pointer()
+                                .hover(move |s| s.bg(p.surface2))
                                 .on_click(cx.listener(|this, _, _, cx| this.play_next(true, cx)))
-                                .child("⏭"),
+                                .child(icons::icon(icons::SKIP_FORWARD, 16.0, p.text)),
                         )
                         .child(
                             div()
                                 .id("btn-repeat")
-                                .text_size(px(13.5))
-                                .text_color(if app.queue.repeat != RepeatMode::Off {
-                                    p.accent
-                                } else {
-                                    p.muted
-                                })
+                                .p(px(4.0))
+                                .rounded(px(6.0))
                                 .cursor_pointer()
+                                .hover(move |s| s.bg(p.surface2))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.queue.cycle_repeat();
                                     this.save_settings();
                                     cx.notify();
                                 }))
-                                .child(match app.queue.repeat {
-                                    RepeatMode::Off => "↻",
-                                    RepeatMode::All => "↻",
-                                    RepeatMode::One => "↻1",
-                                }),
+                                .child(icons::icon(
+                                    if app.queue.repeat == RepeatMode::One {
+                                        icons::REPEAT_1
+                                    } else {
+                                        icons::REPEAT
+                                    },
+                                    15.0,
+                                    if app.queue.repeat != RepeatMode::Off {
+                                        p.accent
+                                    } else {
+                                        p.muted
+                                    },
+                                )),
                         ),
                 )
                 .child(
@@ -2783,7 +2745,7 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
                         .gap(px(10.0))
                         .child(
                             div()
-                                .w(px(38.0))
+                                .w(px(36.0))
                                 .text_size(px(11.0))
                                 .text_color(p.muted)
                                 .text_right()
@@ -2794,7 +2756,7 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
                                 .id("player-seek-bar")
                                 .relative()
                                 .flex_1()
-                                .h(px(16.0))
+                                .h(px(14.0))
                                 .flex()
                                 .items_center()
                                 .cursor_pointer()
@@ -2807,36 +2769,37 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
                                     }),
                                 )
                                 .child(
-                                    if !app.active_waveform_peaks.is_empty() && !is_live {
-                                        crate::widgets::waveform_seekbar(
-                                            &app.active_waveform_peaks,
-                                            progress,
-                                            20.0,
-                                            p.accent,
-                                            p,
+                                    div()
+                                        .w_full()
+                                        .h(px(4.0))
+                                        .rounded_full()
+                                        .bg(p.surface3)
+                                        .relative()
+                                        .flex()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(gpui::relative(progress))
+                                                .rounded_full()
+                                                .bg(p.accent),
                                         )
-                                    } else {
-                                        div()
-                                            .w_full()
-                                            .h(px(4.5))
-                                            .rounded_full()
-                                            .bg(rgba(0xffffff26))
-                                            .overflow_hidden()
-                                            .child(
-                                                div()
-                                                    .h_full()
-                                                    .w(gpui::relative(progress))
-                                                    .rounded_full()
-                                                    .bg(p.accent),
-                                            )
-                                            .into_any_element()
-                                    },
+                                        .child(
+                                            div()
+                                                .w(px(10.0))
+                                                .h(px(10.0))
+                                                .ml(px(-5.0))
+                                                .rounded_full()
+                                                .bg(rgb(0xffffff))
+                                                .border_1()
+                                                .border_color(rgba(0x00000044)),
+                                        ),
                                 )
                                 .child(bounds_tracker(app.seek_bounds.clone())),
                         )
                         .child(
                             div()
-                                .w(px(38.0))
+                                .w(px(36.0))
                                 .text_size(px(11.0))
                                 .text_color(if is_live { p.accent } else { p.muted })
                                 .child(if is_live {
@@ -2847,63 +2810,23 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
                         ),
                 ),
         )
-        // Right: Live FFT + Queue + Lyrics (Inspector) + EQ + Sleep Timer + Fullscreen + Volume (Drag & Scroll)
+        // Right: Lyrics | EQ | Queue | Inspector | Cast | Fullscreen | Sleep | Volume
         .child(
             div()
+                .w(px(320.0))
                 .flex_shrink_0()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_end()
-                .gap(px(9.0))
-                .child(
-                    div()
-                        .id("bar-viz-trigger")
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fullscreen = FullscreenMode::Visualizer;
-                            cx.notify();
-                        }))
-                        .child(spectrum_bars(&app.snapshot.spectrum, p.accent, 2.2, 22.0, 1.3)),
-                )
-                .child(
-                    div()
-                        .id("bar-queue-btn")
-                        .text_size(px(14.0))
-                        .text_color(
-                            if app.inspector_open && app.inspector_tab == InspectorTab::Queue {
-                                p.accent
-                            } else {
-                                p.muted
-                            },
-                        )
-                        .hover(move |s| s.text_color(p.accent))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.inspector_open && this.inspector_tab == InspectorTab::Queue {
-                                this.inspector_open = false;
-                            } else {
-                                this.inspector_open = true;
-                                this.inspector_tab = InspectorTab::Queue;
-                            }
-                            this.save_settings();
-                            cx.notify();
-                        }))
-                        .child("≡"),
-                )
+                .gap(px(10.0))
                 .child(
                     div()
                         .id("bar-lyrics-btn")
-                        .text_size(px(14.0))
-                        .text_color(
-                            if app.inspector_open && app.inspector_tab == InspectorTab::Lyrics {
-                                p.accent
-                            } else {
-                                p.muted
-                            },
-                        )
-                        .hover(move |s| s.text_color(p.accent))
+                        .p(px(4.0))
+                        .rounded(px(6.0))
                         .cursor_pointer()
+                        .hover(move |s| s.bg(p.surface2))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.inspector_open && this.inspector_tab == InspectorTab::Lyrics {
                                 this.inspector_open = false;
@@ -2914,191 +2837,229 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
                             this.save_settings();
                             cx.notify();
                         }))
-                        .child("♪"),
-                )
-                .child(
-                    div()
-                        .id("bar-autoeq-btn")
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(999.0))
-                        .bg(if app.settings.autoeq_profile_id.is_some() {
-                            p.accent_dim
-                        } else {
-                            rgba(0x00000000)
-                        })
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(if app.settings.autoeq_profile_id.is_some() {
-                            p.accent
-                        } else {
-                            p.muted
-                        })
-                        .hover(move |s| s.text_color(p.accent))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_autoeq_modal = true;
-                            cx.notify();
-                        }))
-                        .child("EQ"),
-                )
-                .child(
-                    div()
-                        .id("bar-canvas-btn")
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(999.0))
-                        .bg(if app.active_canvas_url.is_some() { p.accent_dim } else { rgba(0x00000000) })
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(if app.active_canvas_url.is_some() { p.accent } else { p.muted2 })
-                        .hover(move |s| s.text_color(p.accent))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_canvas_for_current_track(cx);
-                        }))
-                        .child(if app.active_canvas_url.is_some() { "◈" } else { "◇" }),
-                )
-                .child(
-                    div()
-                        .id("bar-mv-btn")
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(999.0))
-                        .bg(if app.active_music_video.is_some() { p.accent_dim } else { rgba(0x00000000) })
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(if app.active_music_video.is_some() { p.accent } else { p.muted })
-                        .hover(move |s| s.text_color(p.accent))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.find_official_music_video(cx);
-                        }))
-                        .child("MV"),
+                        .child(icons::icon(
+                            icons::MIC,
+                            15.0,
+                            if app.inspector_open && app.inspector_tab == InspectorTab::Lyrics {
+                                p.accent
+                            } else {
+                                p.muted
+                            },
+                        )),
                 )
                 .child(
                     div()
                         .id("bar-eq-btn")
-                        .text_size(px(13.0))
-                        .text_color(if app.eq_enabled || app.page == NavPage::EngineEq {
-                            p.accent
-                        } else {
-                            p.muted
-                        })
-                        .hover(move |s| s.text_color(p.accent))
+                        .p(px(4.0))
+                        .rounded(px(6.0))
                         .cursor_pointer()
+                        .hover(move |s| s.bg(p.surface2))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.navigate(NavPage::EngineEq, cx);
                         }))
-                        .child("⚡"),
+                        .child(icons::icon(
+                            icons::SLIDERS,
+                            15.0,
+                            if app.eq_enabled || app.page == NavPage::EngineEq {
+                                p.accent
+                            } else {
+                                p.muted
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .id("bar-queue-btn")
+                        .p(px(4.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(p.surface2))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.inspector_open && this.inspector_tab == InspectorTab::Queue {
+                                this.inspector_open = false;
+                            } else {
+                                this.inspector_open = true;
+                                this.inspector_tab = InspectorTab::Queue;
+                            }
+                            this.save_settings();
+                            cx.notify();
+                        }))
+                        .child(icons::icon(
+                            icons::LIST_MUSIC,
+                            15.0,
+                            if app.inspector_open && app.inspector_tab == InspectorTab::Queue {
+                                p.accent
+                            } else {
+                                p.muted
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .id("bar-inspector-btn")
+                        .p(px(4.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(p.surface2))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.inspector_open = !this.inspector_open;
+                            this.save_settings();
+                            cx.notify();
+                        }))
+                        .child(icons::icon(
+                            icons::PANEL_RIGHT,
+                            15.0,
+                            if app.inspector_open { p.accent } else { p.muted },
+                        )),
+                )
+                .child(
+                    div()
+                        .id("bar-cast-btn")
+                        .p(px(4.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(p.surface2))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_devices_popover = !this.show_devices_popover;
+                            cx.notify();
+                        }))
+                        .child(icons::icon(
+                            icons::CAST,
+                            15.0,
+                            if app.show_devices_popover || app.page == NavPage::CastRemote {
+                                p.accent
+                            } else {
+                                p.muted
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .id("bar-fs-btn")
+                        .p(px(4.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(p.surface2))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fullscreen = FullscreenMode::Player;
+                            cx.notify();
+                        }))
+                        .child(icons::icon(icons::MAXIMIZE, 14.5, p.muted)),
                 )
                 .child(
                     div()
                         .id("bar-sleep-btn")
-                        .px(px(7.0))
-                        .py(px(2.5))
-                        .rounded(px(999.0))
+                        .px(px(if sleep_rem.is_some() { 6.0 } else { 4.0 }))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
                         .bg(if sleep_rem.is_some() {
                             p.accent_dim
                         } else {
                             rgba(0x00000000)
                         })
-                        .text_size(px(11.0))
-                        .font_weight(if sleep_rem.is_some() {
-                            FontWeight::BOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if sleep_rem.is_some() { p.accent } else { p.muted })
-                        .hover(move |s| s.text_color(p.accent))
                         .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| this.cycle_sleep_timer(cx)))
-                        .child(match sleep_rem {
-                            Some(s) => format!("⏾ {}:{:02}", s / 60, s % 60),
-                            None => "⏾".into(),
-                        }),
-                )
-                .child(
-                    div()
-                        .id("bar-fs-btn")
-                        .text_size(px(13.5))
-                        .text_color(p.muted)
-                        .hover(move |s| s.text_color(p.accent))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fullscreen = FullscreenMode::Player;
-                            cx.notify();
-                        }))
-                        .child("⤢"),
-                )
-                .child(
-                    div()
-                        .id("bar-mute-btn")
-                        .text_size(px(14.0))
-                        .text_color(if app.snapshot.muted { p.red } else { p.text })
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.audio.toggle_mute();
-                            this.snapshot = this.audio.snapshot();
-                            cx.notify();
-                        }))
-                        .child(if app.snapshot.muted || vol_ratio < 0.01 {
-                            "🔇"
-                        } else {
-                            "🔊"
-                        }),
-                )
-                .child(
-                    div()
-                        .id("player-vol-bar")
-                        .relative()
-                        .w(px(78.0))
-                        .h(px(18.0))
+                        .hover(move |s| s.bg(p.surface2))
                         .flex()
+                        .flex_row()
                         .items_center()
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.dragging_volume = Some(false);
-                                this.volume_from_click(false, ev.position.x, cx);
-                            }),
-                        )
-                        .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                            let dy: f32 = ev.delta.pixel_delta(px(20.0)).y.into();
-                            if dy.abs() > 0.1 {
-                                let step = if dy > 0.0 { 0.04 } else { -0.04 };
-                                this.adjust_volume_delta(step, cx);
-                            }
-                        }))
+                        .gap(px(4.0))
+                        .on_click(cx.listener(|this, _, _, cx| this.cycle_sleep_timer(cx)))
+                        .child(icons::icon(
+                            icons::MOON,
+                            14.5,
+                            if sleep_rem.is_some() { p.accent } else { p.muted },
+                        ))
+                        .when_some(sleep_rem, |d, s| {
+                            d.child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.accent)
+                                    .child(format!("{}:{:02}", s / 60, s % 60)),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
                         .child(
                             div()
-                                .w_full()
-                                .h(px(4.5))
-                                .rounded_full()
-                                .bg(rgba(0xffffff28))
-                                .overflow_hidden()
+                                .id("bar-mute-btn")
+                                .p(px(4.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.surface2))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.audio.toggle_mute();
+                                    this.snapshot = this.audio.snapshot();
+                                    cx.notify();
+                                }))
+                                .child(icons::icon(
+                                    if app.snapshot.muted || vol_ratio < 0.01 {
+                                        icons::VOLUME_MUTE
+                                    } else {
+                                        icons::VOLUME
+                                    },
+                                    15.0,
+                                    if app.snapshot.muted { p.red } else { p.text },
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("player-vol-bar")
+                                .relative()
+                                .w(px(76.0))
+                                .h(px(14.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.dragging_volume = Some(false);
+                                        this.volume_from_click(false, ev.position.x, cx);
+                                    }),
+                                )
+                                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                                    let dy: f32 = ev.delta.pixel_delta(px(20.0)).y.into();
+                                    if dy.abs() > 0.1 {
+                                        let step = if dy > 0.0 { 0.04 } else { -0.04 };
+                                        this.adjust_volume_delta(step, cx);
+                                    }
+                                }))
                                 .child(
                                     div()
-                                        .h_full()
-                                        .w(gpui::relative(vol_ratio))
+                                        .w_full()
+                                        .h(px(4.0))
                                         .rounded_full()
-                                        .bg(if vol_pct > 100 { p.orange } else { p.accent }),
-                                ),
-                        )
-                        .child(bounds_tracker(app.vol_bounds.clone())),
-                )
-                .when(app.settings.volume_boost_enabled, |d| {
-                    d.child(
-                        div()
-                            .w(px(32.0))
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(if vol_pct > 100 { p.orange } else { p.muted })
-                            .child(format!("{vol_pct}%")),
-                    )
-                }),
+                                        .bg(p.surface3)
+                                        .flex()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(gpui::relative(vol_ratio))
+                                                .rounded_full()
+                                                .bg(if vol_pct > 100 { p.orange } else { p.accent }),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(10.0))
+                                                .h(px(10.0))
+                                                .ml(px(-5.0))
+                                                .rounded_full()
+                                                .bg(rgb(0xffffff))
+                                                .border_1()
+                                                .border_color(rgba(0x00000044)),
+                                        ),
+                                )
+                                .child(bounds_tracker(app.vol_bounds.clone())),
+                        ),
+                ),
         )
         .into_any_element()
 }
