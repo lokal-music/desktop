@@ -1443,7 +1443,7 @@ fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
         .into_any_element()
 }
 
-fn render_inspector(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -> AnyElement {
+fn render_inspector(app: &mut LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -> AnyElement {
     let tabs: [(&'static str, InspectorTab); 3] = [
         ("DETAILS", InspectorTab::Details),
         ("LYRICS", InspectorTab::Lyrics),
@@ -1474,7 +1474,7 @@ fn render_inspector(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>)
 
     let body: AnyElement = match app.inspector_tab {
         InspectorTab::Details => render_inspector_details(app, p, cx),
-        InspectorTab::Lyrics => render_inspector_lyrics(app, p, cx),
+        InspectorTab::Lyrics => crate::lyrics_view::render_apple_lyrics(app, p, false, cx),
         InspectorTab::Queue => render_inspector_queue(app, p, cx),
     };
 
@@ -1978,6 +1978,7 @@ fn tag_input_row(
         .into_any_element()
 }
 
+#[allow(dead_code)]
 fn render_inspector_lyrics(
     app: &LokalApp,
     p: ThemePalette,
@@ -3074,115 +3075,15 @@ fn render_fullscreen(
             p,
             cx,
         ),
-        FullscreenMode::Lyrics => {
-            if let Some(ref doc) = app.current_lyrics {
-                let lyr_pos = app.effective_lyrics_position();
-                let active = active_line_index(doc, lyr_pos);
-                let word_sync_on = app.settings.word_by_word_lyrics;
-                let mut lyr = div()
-                    .id("fs-lyrics-scroll")
-                    .track_scroll(&app.fs_lyrics_scroll)
-                    .flex_1()
-                    .w_full()
-                    .max_w(px(860.0))
-                    .overflow_y_scroll()
-                    .py(px(28.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(18.0));
-
-                for (idx, line) in doc.lines.iter().enumerate() {
-                    let is_act = active == Some(idx);
-                    let is_past = active.map(|a| idx < a).unwrap_or(false);
-                    let seek_t = line.time_secs;
-
-                    if is_act && word_sync_on && !line.words.is_empty() {
-                        let mut word_row = div().flex().flex_row().flex_wrap().gap(px(6.0));
-                        for w in &line.words {
-                            let lit = lyr_pos + 0.05 >= w.start_secs;
-                            word_row = word_row.child(
-                                div()
-                                    .text_size(px(34.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(if lit { p.accent } else { rgba(0xffffff88) })
-                                    .child(w.text.clone()),
-                            );
-                        }
-                        lyr = lyr.child(
-                            div()
-                                .id(("fs-lyr", idx))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(t) = seek_t {
-                                        this.audio.seek(t);
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(word_row),
-                        );
-                    } else {
-                        lyr = lyr.child(
-                            div()
-                                .id(("fs-lyr", idx))
-                                .text_size(if is_act { px(34.0) } else { px(26.0) })
-                                .font_weight(if is_act {
-                                    FontWeight::BOLD
-                                } else {
-                                    FontWeight::SEMIBOLD
-                                })
-                                .text_color(if is_act {
-                                    rgb(0xffffff)
-                                } else if is_past {
-                                    rgba(0xffffff44)
-                                } else {
-                                    rgba(0xffffff74)
-                                })
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(t) = seek_t {
-                                        this.audio.seek(t);
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(line.text.clone()),
-                        );
-                    }
-                }
-                lyr.into_any_element()
-            } else {
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(14.0))
-                    .child(
-                        div()
-                            .text_size(px(22.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgba(0xffffffaa))
-                            .child("No synced lyrics loaded for this song"),
-                    )
-                    .child(
-                        div()
-                            .id("fs-fetch-lrclib")
-                            .px(px(18.0))
-                            .py(px(10.0))
-                            .rounded(px(999.0))
-                            .bg(p.accent)
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(p.accent_fg)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.request_online_lyrics(LyricsProvider::Auto, cx);
-                            }))
-                            .child("Fetch Online Synced Lyrics"),
-                    )
-                    .into_any_element()
-            }
-        }
+        FullscreenMode::Lyrics => div()
+            .flex_1()
+            .w_full()
+            .max_w(px(900.0))
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(crate::lyrics_view::render_apple_lyrics(app, p, true, cx))
+            .into_any_element(),
         FullscreenMode::Player | FullscreenMode::None => div()
             .flex_1()
             .flex()

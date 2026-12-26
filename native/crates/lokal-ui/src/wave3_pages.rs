@@ -1063,6 +1063,117 @@ pub fn render_visualizer_stage(
                 )
                 .into_any_element()
         }
+        VisualizerStyle::Anomaly => {
+            let bass: f32 = bands[0..6].iter().sum::<f32>() / 6.0;
+            let mids: f32 = bands[6..18].iter().sum::<f32>() / 12.0;
+            let highs: f32 = bands[18..32].iter().sum::<f32>() / 14.0;
+            let mut field = div()
+                .relative()
+                .w(px(380.0))
+                .h(px(320.0))
+                .flex()
+                .items_center()
+                .justify_center();
+            for ring in 0..5usize {
+                let sz = 92.0 + ring as f32 * 56.0 + (if ring % 2 == 0 { bass } else { mids }) * 44.0;
+                field = field.child(
+                    div()
+                        .absolute()
+                        .w(px(sz))
+                        .h(px(sz))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb_with_alpha(
+                            dominant,
+                            (0.24 + highs * 0.45 - ring as f32 * 0.04).clamp(0.08, 0.9),
+                        ))
+                        .bg(rgb_with_alpha(dominant, (0.14 - ring as f32 * 0.02).max(0.02))),
+                );
+            }
+            field
+                .child(
+                    div()
+                        .w(px(64.0 + bass * 42.0))
+                        .h(px(64.0 + bass * 42.0))
+                        .rounded_full()
+                        .bg(crate::theme::flow_orb_gradient(p.accent)),
+                )
+                .into_any_element()
+        }
+        VisualizerStyle::Lightning => {
+            let bass: f32 = bands[0..8].iter().sum::<f32>() / 8.0;
+            let mut bolts = div()
+                .h(px(300.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0));
+            for (i, &lvl) in bands.iter().enumerate() {
+                let h = (lvl.clamp(0.05, 1.0) * 280.0 + bass * 30.0).min(300.0);
+                let shift = ((i as f32 * 1.9).sin() * 26.0 * (0.3 + lvl)).round();
+                bolts = bolts.child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(h))
+                        .mt(px(shift.max(0.0)))
+                        .mb(px((-shift).max(0.0)))
+                        .rounded_full()
+                        .bg(if lvl > 0.62 {
+                            gpui::rgb(0xffffff)
+                        } else if i % 2 == 0 {
+                            p.blue
+                        } else {
+                            p.purple
+                        }),
+                );
+            }
+            bolts.into_any_element()
+        }
+        VisualizerStyle::MilkDrop => {
+            let mut kaleido = div()
+                .h(px(320.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0));
+            for i in 0..SPECTRUM_BANDS {
+                let mirror = if i < SPECTRUM_BANDS / 2 {
+                    SPECTRUM_BANDS / 2 - 1 - i
+                } else {
+                    i - SPECTRUM_BANDS / 2
+                };
+                let lvl = bands[mirror].clamp(0.04, 1.0);
+                let hue_pick = match i % 4 {
+                    0 => p.accent,
+                    1 => p.purple,
+                    2 => p.blue,
+                    _ => p.green,
+                };
+                kaleido = kaleido.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .w(px(12.0))
+                                .h(px((lvl * 145.0).max(8.0)))
+                                .rounded_full()
+                                .bg(hue_pick),
+                        )
+                        .child(
+                            div()
+                                .w(px(12.0))
+                                .h(px((lvl * 145.0).max(8.0)))
+                                .rounded_full()
+                                .opacity(0.62)
+                                .bg(hue_pick),
+                        ),
+                );
+            }
+            kaleido.into_any_element()
+        }
         VisualizerStyle::PrismMatrix => {
             let rows_n = 10usize;
             let mut cols = div().flex().flex_row().gap(px(5.0)).h(px(280.0)).items_end();

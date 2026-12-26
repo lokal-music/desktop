@@ -120,14 +120,20 @@ pub enum FullscreenMode {
 pub enum VisualizerStyle {
     SpectrumBars,
     MirroredWaves,
+    Anomaly,
+    Lightning,
+    MilkDrop,
     OrbitalPulse,
     PrismMatrix,
 }
 
 impl VisualizerStyle {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 7] = [
         Self::SpectrumBars,
         Self::MirroredWaves,
+        Self::Anomaly,
+        Self::Lightning,
+        Self::MilkDrop,
         Self::OrbitalPulse,
         Self::PrismMatrix,
     ];
@@ -136,6 +142,9 @@ impl VisualizerStyle {
         match self {
             Self::SpectrumBars => "Spectrum",
             Self::MirroredWaves => "Waves",
+            Self::Anomaly => "Anomaly",
+            Self::Lightning => "Lightning",
+            Self::MilkDrop => "MilkDrop",
             Self::OrbitalPulse => "Orbital",
             Self::PrismMatrix => "Prism LED",
         }
@@ -346,6 +355,9 @@ pub struct LokalApp {
     // Multi-select track list state
     pub selected_track_indices: std::collections::HashSet<usize>,
     pub last_selected_row: Option<usize>,
+
+    // 120Hz liquid droplet lyric break physics
+    pub break_dots: lokal_core::lyrics_physics::BreakDotsModel,
 
     // Sleep Timer
     pub sleep_timer_end: Option<Instant>,
@@ -600,6 +612,7 @@ impl LokalApp {
             waveform_rx: None,
             selected_track_indices: std::collections::HashSet::new(),
             last_selected_row: None,
+            break_dots: lokal_core::lyrics_physics::BreakDotsModel::new(),
             sleep_timer_end: None,
 
             editing_tags: false,

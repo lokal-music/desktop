@@ -8,17 +8,23 @@ use std::path::Path;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LyricsProvider {
     Auto,
+    BiniLyrics,
     BetterLyrics,
     LyricsPlus,
+    Unison,
+    Kugou,
     LrcLib,
     LyricsOvh,
 }
 
 impl LyricsProvider {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Auto,
+        Self::BiniLyrics,
         Self::BetterLyrics,
         Self::LyricsPlus,
+        Self::Unison,
+        Self::Kugou,
         Self::LrcLib,
         Self::LyricsOvh,
     ];
@@ -26,12 +32,25 @@ impl LyricsProvider {
     pub fn label(self) -> &'static str {
         match self {
             Self::Auto => "Auto",
+            Self::BiniLyrics => "BiniLyrics",
             Self::BetterLyrics => "BetterLyrics",
             Self::LyricsPlus => "LyricsPlus",
+            Self::Unison => "Unison",
+            Self::Kugou => "KuGou",
             Self::LrcLib => "LRCLIB",
             Self::LyricsOvh => "lyrics.ovh",
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct LrcLibCandidate {
+    pub track_name: String,
+    pub artist_name: String,
+    pub album_name: String,
+    pub duration_secs: f64,
+    pub synced_lyrics: Option<String>,
+    pub plain_lyrics: Option<String>,
 }
 
 /// Load local lyrics from embedded audio tags, sidecar `.ttml`/`.lrc`, or Lokal's SQLite cache.
@@ -84,15 +103,314 @@ fn read_embedded_lyrics(path: &Path) -> Option<String> {
 /// Fetch lyrics online using Lokal's multi-provider cascade (prioritizing syllable/word-synced sources).
 pub fn fetch_online_lyrics(track: &Track, provider: LyricsProvider) -> Option<(LyricsDocument, String)> {
     match provider {
+        LyricsProvider::BiniLyrics => fetch_bini_lyrics(track),
         LyricsProvider::BetterLyrics => fetch_better_lyrics(track),
         LyricsProvider::LyricsPlus => fetch_lyrics_plus(track),
+        LyricsProvider::Unison => fetch_unison_lyrics(track),
+        LyricsProvider::Kugou => fetch_kugou_lyrics(track),
         LyricsProvider::LrcLib => fetch_lrclib(track),
         LyricsProvider::LyricsOvh => fetch_lyrics_ovh(track),
-        LyricsProvider::Auto => fetch_better_lyrics(track)
+        LyricsProvider::Auto => fetch_bini_lyrics(track)
+            .or_else(|| fetch_better_lyrics(track))
             .or_else(|| fetch_lyrics_plus(track))
+            .or_else(|| fetch_unison_lyrics(track))
             .or_else(|| fetch_lrclib(track))
+            .or_else(|| fetch_kugou_lyrics(track))
             .or_else(|| fetch_lyrics_ovh(track)),
     }
+}
+
+/// Manual LRCLIB search drawer helper matching Electron's `LyricsSearchDrawer.jsx`.
+pub fn search_lrclib_candidates(title: &str, artist: &str) -> Vec<LrcLibCandidate> {
+    if title.trim().is_empty() && artist.trim().is_empty() {
+        return Vec::new();
+    }
+    let url = format!(
+        "https://lrclib.net/api/search?track_name={}&artist_name={}",
+        url_encode(title),
+        url_encode(artist)
+    );
+    let Ok(mut resp) = http_agent()
+        .get(&url)
+        .header("User-Agent", "Lokal-Rust/2.0")
+        .call()
+    else {
+        return Vec::new();
+    };
+    let Ok(items) = resp.body_mut().read_json::<Vec<serde_json::Value>>() else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .take(25)
+        .filter_map(|v| {
+            Some(LrcLibCandidate {
+                track_name: v.get("trackName")?.as_str()?.to_string(),
+                artist_name: v.get("artistName").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                album_name: v.get("albumName").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                duration_secs: v.get("duration").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                synced_lyrics: v.get("syncedLyrics").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()).map(str::to_string),
+                plain_lyrics: v.get("plainLyrics").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()).map(str::to_string),
+            })
+        })
+        .collect()
+}
+
+/// Export any `LyricsDocument` to standard LRC / Enhanced LRC text.
+pub fn export_lyrics_lrc(doc: &LyricsDocument) -> String {
+    let mut out = String::new();
+    for line in &doc.lines {
+        if let Some(t) = line.time_secs {
+            let mins = (t / 60.0).floor() as u64;
+            let secs = t - (mins as f64) * 60.0;
+            if line.words.len() > 1 {
+                out.push_str(&format!("[{mins:02}:{secs:05.2}]"));
+                for (i, w) in line.words.iter().enumerate() {
+                    if i > 0 {
+                        out.push(' ');
+                    }
+                    let wm = (w.start_secs / 60.0).floor() as u64;
+                    let ws = w.start_secs - (wm as f64) * 60.0;
+                    out.push_str(&format!("<{wm:02}:{ws:05.2}>{}", w.text.trim()));
+                }
+                out.push('\n');
+            } else {
+                out.push_str(&format!("[{mins:02}:{secs:05.2}]{}\n", line.text));
+            }
+        } else {
+            out.push_str(&line.text);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn fetch_bini_lyrics(track: &Track) -> Option<(LyricsDocument, String)> {
+    let url = format!(
+        "https://lyrics-api.binimum.org/?track={}&artist={}&duration={}",
+        url_encode(&track.title),
+        url_encode(&track.artist),
+        track.duration_secs.round() as u64
+    );
+    let mut resp = http_agent()
+        .get(&url)
+        .header("User-Agent", "Lokal-Rust/2.0")
+        .call()
+        .ok()?;
+    let json: serde_json::Value = resp.body_mut().read_json().ok()?;
+    let results = json.get("results")?.as_array()?;
+    let dur = track.duration_secs;
+    let best = results
+        .iter()
+        .filter_map(|hit| {
+            let lyrics_url = hit.get("lyricsUrl")?.as_str()?;
+            let h_dur = hit.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let mut score = 0i32;
+            if dur > 0.0 && h_dur > 0.0 {
+                let diff = (h_dur - dur).abs();
+                if diff <= 2.0 {
+                    score += 4;
+                } else if diff <= 6.0 {
+                    score += 2;
+                } else if diff > 15.0 {
+                    score -= 5;
+                }
+            }
+            match hit.get("timing_type").and_then(|v| v.as_str()).unwrap_or("") {
+                "word" => score += 4,
+                "line" => score += 1,
+                _ => {}
+            }
+            Some((score, lyrics_url))
+        })
+        .max_by_key(|(s, _)| *s)?;
+    if best.0 < 0 {
+        return None;
+    }
+    let ttml = http_agent()
+        .get(best.1)
+        .header("Accept", "application/ttml+xml, text/xml, */*")
+        .header("User-Agent", "Lokal-Rust/2.0")
+        .call()
+        .ok()?
+        .body_mut()
+        .read_to_string()
+        .ok()?;
+    let doc = parse_lyrics(&ttml, "BiniLyrics")?;
+    Some((doc, ttml))
+}
+
+fn fetch_unison_lyrics(track: &Track) -> Option<(LyricsDocument, String)> {
+    let url = format!(
+        "https://unison.boidu.dev/lyrics?song={}&artist={}&album={}&duration={}",
+        url_encode(&track.title),
+        url_encode(&track.artist),
+        url_encode(&track.album),
+        track.duration_secs.round() as u64
+    );
+    let mut resp = http_agent()
+        .get(&url)
+        .header("User-Agent", "Lokal-Rust/2.0")
+        .call()
+        .ok()?;
+    let body: serde_json::Value = resp.body_mut().read_json().ok()?;
+    if !body.get("success").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    let raw = body.get("data")?.get("lyrics")?.as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let doc = parse_lyrics(raw, "Unison")?;
+    Some((doc, raw.to_string()))
+}
+
+fn fetch_kugou_lyrics(track: &Track) -> Option<(LyricsDocument, String)> {
+    let dur = track.duration_secs.round() as i64;
+    let kw = format!("{} - {}", track.artist, track.title);
+    let search_url = format!(
+        "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword={}&duration={}",
+        url_encode(&kw),
+        (dur.max(0) * 1000)
+    );
+    let search: serde_json::Value = http_agent()
+        .get(&search_url)
+        .header("User-Agent", "Lokal-Rust/2.0")
+        .call()
+        .ok()?
+        .body_mut()
+        .read_json()
+        .ok()?;
+    let cands = search.get("candidates")?.as_array()?;
+    let cand = cands.iter().find(|c| {
+        let cd = c.get("duration").and_then(|v| v.as_i64()).unwrap_or(0) / 1000;
+        dur <= 0 || cd <= 0 || (cd - dur).abs() <= 8
+    })?;
+    let id = cand.get("id")?.as_str().or_else(|| cand.get("id").and_then(|v| v.as_i64()).map(|_| ""))?;
+    let id_str = if id.is_empty() {
+        cand.get("id")?.as_i64()?.to_string()
+    } else {
+        id.to_string()
+    };
+    let key = cand.get("accesskey")?.as_str()?;
+    let dl_url = format!(
+        "https://lyrics.kugou.com/download?fmt=lrc&charset=utf8&client=pc&ver=1&id={id_str}&accesskey={key}"
+    );
+    let dl: serde_json::Value = http_agent()
+        .get(&dl_url)
+        .header("User-Agent", "Lokal-Rust/2.0")
+        .call()
+        .ok()?
+        .body_mut()
+        .read_json()
+        .ok()?;
+    let b64 = dl.get("content")?.as_str()?;
+    let decoded = decode_base64_utf8(b64)?;
+    let doc = parse_lyrics(&decoded, "KuGou")?;
+    Some((doc, decoded))
+}
+
+pub fn decode_base64_utf8(input: &str) -> Option<String> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    for chunk in clean.chunks(4) {
+        if chunk.len() < 2 {
+            break;
+        }
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk.len() >= 3 && chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk.len() >= 4 && chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Parse Lokal Private JSON v1 lyrics (`{"lokal":1,"sync":"line|word","lines":[...]}`).
+pub fn parse_lokal_json_lyrics(raw: &str, fallback_source: &str) -> Option<LyricsDocument> {
+    let v: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    if v.get("lokal").and_then(|x| x.as_i64()) != Some(1) {
+        return None;
+    }
+    let source = v
+        .get("source")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_source)
+        .to_string();
+    let items = v.get("lines")?.as_array()?;
+    let mut lines = Vec::new();
+    let mut any_synced = false;
+    let mut any_word = false;
+
+    for item in items {
+        let t = item.get("t").and_then(|x| x.as_f64());
+        let text = item.get("x").and_then(|x| x.as_str()).unwrap_or("").trim();
+        let is_bg = item.get("bg").and_then(|x| x.as_bool()).unwrap_or(false)
+            || item.get("role").and_then(|x| x.as_str()) == Some("bg");
+        if t.is_some() {
+            any_synced = true;
+        }
+        let mut words = Vec::new();
+        if let Some(ws) = item.get("w").and_then(|x| x.as_array()) {
+            for w in ws {
+                let wt = w.get("t").and_then(|x| x.as_f64());
+                let we = w.get("e").and_then(|x| x.as_f64());
+                let wx = w.get("x").and_then(|x| x.as_str()).unwrap_or("");
+                if let (Some(start_secs), false) = (wt, wx.is_empty()) {
+                    words.push(LyricWord {
+                        start_secs,
+                        end_secs: we,
+                        text: wx.to_string(),
+                    });
+                }
+            }
+            if !words.is_empty() {
+                any_word = true;
+            }
+        }
+        if !text.is_empty() || !words.is_empty() {
+            lines.push(LyricLine {
+                time_secs: t.or_else(|| words.first().map(|w| w.start_secs)),
+                text: if text.is_empty() {
+                    words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+                } else {
+                    text.to_string()
+                },
+                words,
+                is_background: is_bg,
+            });
+        }
+    }
+
+    if lines.is_empty() {
+        return None;
+    }
+    Some(LyricsDocument {
+        source,
+        synced: any_synced,
+        word_synced: any_word,
+        lines,
+    })
 }
 
 fn http_agent() -> ureq::Agent {
@@ -299,6 +617,12 @@ pub fn parse_lyrics(raw: &str, source: &str) -> Option<LyricsDocument> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
+    }
+
+    if trimmed.starts_with('{') && trimmed.contains("\"lokal\"") {
+        if let Some(doc) = parse_lokal_json_lyrics(trimmed, source) {
+            return Some(doc);
+        }
     }
 
     if trimmed.starts_with('<') && (trimmed.contains("<tt") || trimmed.contains("<p ")) {
@@ -601,4 +925,31 @@ fn url_encode(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_lokal_private_json_v1_with_adlibs_and_words() {
+        let raw = r#"{"lokal":1,"sync":"word","source":"binilyrics","lines":[{"t":10.2,"x":"You keep on takin'","w":[{"t":10.2,"e":10.6,"x":"You"},{"t":10.7,"e":11.1,"x":"keep"}]},{"t":14.0,"x":"(yeah)","bg":true}]}"#;
+        let doc = parse_lyrics(raw, "Fallback").expect("should parse lokal json v1");
+        assert_eq!(doc.source, "binilyrics");
+        assert!(doc.synced);
+        assert!(doc.word_synced);
+        assert_eq!(doc.lines.len(), 2);
+        assert_eq!(doc.lines[0].words.len(), 2);
+        assert!(doc.lines[1].is_background);
+
+        let lrc = export_lyrics_lrc(&doc);
+        assert!(lrc.contains("[00:10.20]"));
+        assert!(lrc.contains("<00:10.20>You"));
+    }
+
+    #[test]
+    fn decodes_kugou_base64_utf8() {
+        let decoded = decode_base64_utf8("WzAwOjAxLjAwXUhpbGxvCg==").expect("base64");
+        assert!(decoded.contains("[00:01.00]Hillo"));
+    }
 }

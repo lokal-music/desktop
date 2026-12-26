@@ -4,6 +4,7 @@ mod app;
 mod cover_flow_view;
 mod extra_pages;
 mod flow_page;
+mod lyrics_view;
 mod modals;
 mod pages;
 mod settings_page;
