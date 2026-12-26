@@ -1,13 +1,17 @@
 use gpui::{Background, Hsla, Rgba, linear_color_stop, linear_gradient, rgb, rgba};
 use lokal_core::model::{QualityTier, RgbColor};
 
+/// Primary UI & Display font family bundled from Electron's `CalSansVF.woff2`.
+pub const FONT_UI: &str = "Cal Sans";
+pub const FONT_DISPLAY: &str = "Cal Sans";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeKind {
     Dark,
-    Oled,
+    Light,
     Midnight,
     Warm,
-    Light,
+    Oled,
     Ocean,
     Forest,
     Cyberpunk,
@@ -18,10 +22,10 @@ pub enum ThemeKind {
 impl ThemeKind {
     pub const ALL: [Self; 10] = [
         Self::Dark,
-        Self::Oled,
+        Self::Light,
         Self::Midnight,
         Self::Warm,
-        Self::Light,
+        Self::Oled,
         Self::Ocean,
         Self::Forest,
         Self::Cyberpunk,
@@ -32,15 +36,15 @@ impl ThemeKind {
     pub fn key(self) -> &'static str {
         match self {
             Self::Dark => "dark",
-            Self::Oled => "oled",
+            Self::Light => "light",
             Self::Midnight => "midnight",
             Self::Warm => "warm",
-            Self::Light => "light",
+            Self::Oled => "oled",
             Self::Ocean => "ocean",
             Self::Forest => "forest",
             Self::Cyberpunk => "cyberpunk",
-            Self::RoseGold => "rose_gold",
-            Self::DeepContrast => "deep_contrast",
+            Self::RoseGold => "rosegold",
+            Self::DeepContrast => "deepContrast",
         }
     }
 
@@ -53,8 +57,8 @@ impl ThemeKind {
             "ocean" => Self::Ocean,
             "forest" => Self::Forest,
             "cyberpunk" => Self::Cyberpunk,
-            "rose_gold" => Self::RoseGold,
-            "deep_contrast" => Self::DeepContrast,
+            "rosegold" | "rose_gold" => Self::RoseGold,
+            "deepContrast" | "deep_contrast" => Self::DeepContrast,
             _ => Self::Dark,
         }
     }
@@ -62,10 +66,10 @@ impl ThemeKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Dark => "Dark",
-            Self::Oled => "OLED",
+            Self::Light => "Light",
             Self::Midnight => "Midnight",
             Self::Warm => "Warm",
-            Self::Light => "Light",
+            Self::Oled => "OLED",
             Self::Ocean => "Ocean",
             Self::Forest => "Forest",
             Self::Cyberpunk => "Cyberpunk",
@@ -79,6 +83,7 @@ impl ThemeKind {
         Self::ALL[(idx + 1) % Self::ALL.len()]
     }
 
+    /// Exact color tokens matching `src/theme.js` in Electron 22.0.0.
     pub fn palette(self) -> ThemePalette {
         match self {
             Self::Dark => ThemePalette {
@@ -86,12 +91,12 @@ impl ThemeKind {
                 bg: rgb(0x0a0a0a),
                 surface: rgb(0x111111),
                 surface2: rgb(0x181818),
-                surface3: rgb(0x222222),
-                border: rgb(0x262626),
-                border2: rgb(0x343434),
-                text: rgb(0xececec),
-                muted: rgb(0x8a8a8a),
-                muted2: rgb(0x565656),
+                surface3: rgb(0x202020),
+                border: rgb(0x2a2a2a),
+                border2: rgb(0x333333),
+                text: rgb(0xe8e8e8),
+                muted: rgb(0x888888),
+                muted2: rgb(0x555555),
                 accent: rgb(0xe8ff57),
                 accent_fg: rgb(0x0a0a0a),
                 accent_dim: rgba(0xe8ff5726),
@@ -101,35 +106,35 @@ impl ThemeKind {
                 green: rgb(0x3ddc84),
                 blue: rgb(0x58a6ff),
             },
-            Self::Oled => ThemePalette {
-                is_light: false,
-                bg: rgb(0x000000),
-                surface: rgb(0x090909),
-                surface2: rgb(0x121212),
-                surface3: rgb(0x1b1b1b),
-                border: rgb(0x202020),
-                border2: rgb(0x2e2e2e),
-                text: rgb(0xffffff),
-                muted: rgb(0x888888),
-                muted2: rgb(0x525252),
-                accent: rgb(0xe8ff57),
-                accent_fg: rgb(0x000000),
-                accent_dim: rgba(0xe8ff5724),
-                red: rgb(0xff5757),
-                purple: rgb(0x7c6aff),
-                orange: rgb(0xff9f43),
-                green: rgb(0x3ddc84),
-                blue: rgb(0x58a6ff),
+            Self::Light => ThemePalette {
+                is_light: true,
+                bg: rgb(0xf5f5f5),
+                surface: rgb(0xffffff),
+                surface2: rgb(0xfafafa),
+                surface3: rgb(0xf0f0f0),
+                border: rgb(0xe0e0e0),
+                border2: rgb(0xcccccc),
+                text: rgb(0x1a1a1a),
+                muted: rgb(0x666666),
+                muted2: rgb(0x999999),
+                accent: rgb(0x7c6aff),
+                accent_fg: rgb(0xffffff),
+                accent_dim: rgba(0x7c6aff20),
+                red: rgb(0xe53935),
+                purple: rgb(0x5e35b1),
+                orange: rgb(0xfb8c00),
+                green: rgb(0x1e9e5a),
+                blue: rgb(0x1976d2),
             },
             Self::Midnight => ThemePalette {
                 is_light: false,
                 bg: rgb(0x0d1117),
                 surface: rgb(0x161b22),
-                surface2: rgb(0x1f252e),
-                surface3: rgb(0x2b323d),
+                surface2: rgb(0x21262d),
+                surface3: rgb(0x30363d),
                 border: rgb(0x30363d),
                 border2: rgb(0x484f58),
-                text: rgb(0xd0d7de),
+                text: rgb(0xc9d1d9),
                 muted: rgb(0x8b949e),
                 muted2: rgb(0x6e7681),
                 accent: rgb(0x58a6ff),
@@ -143,141 +148,141 @@ impl ThemeKind {
             },
             Self::Warm => ThemePalette {
                 is_light: false,
-                bg: rgb(0x16110d),
-                surface: rgb(0x211915),
-                surface2: rgb(0x2c221d),
-                surface3: rgb(0x392c25),
-                border: rgb(0x45352d),
-                border2: rgb(0x5a453c),
-                text: rgb(0xf2e8de),
-                muted: rgb(0xa99686),
-                muted2: rgb(0x7b6a5f),
+                bg: rgb(0x1a1410),
+                surface: rgb(0x251c18),
+                surface2: rgb(0x302520),
+                surface3: rgb(0x3d2e28),
+                border: rgb(0x4a3830),
+                border2: rgb(0x5c4640),
+                text: rgb(0xf0e6dc),
+                muted: rgb(0xa89585),
+                muted2: rgb(0x7d6b60),
                 accent: rgb(0xff9f43),
-                accent_fg: rgb(0x16110d),
+                accent_fg: rgb(0x1a1410),
                 accent_dim: rgba(0xff9f4328),
                 red: rgb(0xe74c3c),
-                purple: rgb(0xa277ff),
-                orange: rgb(0xff9f43),
+                purple: rgb(0x9b59b6),
+                orange: rgb(0xe67e22),
                 green: rgb(0x52c48c),
                 blue: rgb(0x68b5ff),
             },
-            Self::Light => ThemePalette {
-                is_light: true,
-                bg: rgb(0xf4f4f6),
-                surface: rgb(0xffffff),
-                surface2: rgb(0xf8f8fa),
-                surface3: rgb(0xededf2),
-                border: rgb(0xe0e0e6),
-                border2: rgb(0xcacad4),
-                text: rgb(0x16161a),
-                muted: rgb(0x63636e),
-                muted2: rgb(0x9595a2),
-                accent: rgb(0x7c6aff),
-                accent_fg: rgb(0xffffff),
-                accent_dim: rgba(0x7c6aff20),
-                red: rgb(0xe53935),
-                purple: rgb(0x5e35b1),
-                orange: rgb(0xfb8c00),
-                green: rgb(0x1e9e5a),
-                blue: rgb(0x1976d2),
+            Self::Oled => ThemePalette {
+                is_light: false,
+                bg: rgb(0x000000),
+                surface: rgb(0x0a0a0a),
+                surface2: rgb(0x121212),
+                surface3: rgb(0x1a1a1a),
+                border: rgb(0x222222),
+                border2: rgb(0x2a2a2a),
+                text: rgb(0xffffff),
+                muted: rgb(0x888888),
+                muted2: rgb(0x555555),
+                accent: rgb(0xe8ff57),
+                accent_fg: rgb(0x000000),
+                accent_dim: rgba(0xe8ff5724),
+                red: rgb(0xff5757),
+                purple: rgb(0x7c6aff),
+                orange: rgb(0xff9f43),
+                green: rgb(0x3ddc84),
+                blue: rgb(0x58a6ff),
             },
             Self::Ocean => ThemePalette {
                 is_light: false,
-                bg: rgb(0x07131c),
-                surface: rgb(0x0c1d2a),
-                surface2: rgb(0x12293b),
-                surface3: rgb(0x19374e),
-                border: rgb(0x1e405a),
-                border2: rgb(0x2c5678),
-                text: rgb(0xe4f3fc),
-                muted: rgb(0x88afc9),
-                muted2: rgb(0x587b94),
-                accent: rgb(0x38bdf8),
-                accent_fg: rgb(0x06131c),
-                accent_dim: rgba(0x38bdf826),
-                red: rgb(0xf87171),
-                purple: rgb(0x818cf8),
-                orange: rgb(0xfbbf24),
+                bg: rgb(0x0a1929),
+                surface: rgb(0x0f2744),
+                surface2: rgb(0x14395e),
+                surface3: rgb(0x1a4678),
+                border: rgb(0x1e4d6b),
+                border2: rgb(0x2a5f7f),
+                text: rgb(0xe0f0ff),
+                muted: rgb(0x7aa3c4),
+                muted2: rgb(0x5a7d9e),
+                accent: rgb(0x57b8ff),
+                accent_fg: rgb(0x0a1929),
+                accent_dim: rgba(0x57b8ff26),
+                red: rgb(0xff5757),
+                purple: rgb(0x7c6aff),
+                orange: rgb(0xff9f43),
                 green: rgb(0x34d399),
-                blue: rgb(0x38bdf8),
+                blue: rgb(0x57b8ff),
             },
             Self::Forest => ThemePalette {
                 is_light: false,
-                bg: rgb(0x08120e),
-                surface: rgb(0x0e1c16),
-                surface2: rgb(0x152820),
-                surface3: rgb(0x1d352a),
-                border: rgb(0x234033),
-                border2: rgb(0x325746),
-                text: rgb(0xe6f4ec),
-                muted: rgb(0x89ab98),
-                muted2: rgb(0x597565),
-                accent: rgb(0x4ade80),
-                accent_fg: rgb(0x06120b),
-                accent_dim: rgba(0x4ade8026),
-                red: rgb(0xf87171),
-                purple: rgb(0xa78bfa),
-                orange: rgb(0xfbbf24),
-                green: rgb(0x4ade80),
+                bg: rgb(0x0a1a0a),
+                surface: rgb(0x0f260f),
+                surface2: rgb(0x143214),
+                surface3: rgb(0x1a3d1a),
+                border: rgb(0x1f451f),
+                border2: rgb(0x2a552a),
+                text: rgb(0xe0ffe0),
+                muted: rgb(0x7ac47a),
+                muted2: rgb(0x5a9a5a),
+                accent: rgb(0x57ffd4),
+                accent_fg: rgb(0x0a1a0a),
+                accent_dim: rgba(0x57ffd426),
+                red: rgb(0xff5757),
+                purple: rgb(0x7c6aff),
+                orange: rgb(0xff9f43),
+                green: rgb(0x57ffd4),
                 blue: rgb(0x60a5fa),
             },
             Self::Cyberpunk => ThemePalette {
                 is_light: false,
-                bg: rgb(0x0d0814),
-                surface: rgb(0x160e22),
-                surface2: rgb(0x201533),
-                surface3: rgb(0x2d1e47),
-                border: rgb(0x3c275e),
-                border2: rgb(0x553685),
-                text: rgb(0xf6edff),
-                muted: rgb(0xb096cc),
-                muted2: rgb(0x765e91),
-                accent: rgb(0x00f5d4),
-                accent_fg: rgb(0x090510),
-                accent_dim: rgba(0x00f5d428),
-                red: rgb(0xff2e97),
-                purple: rgb(0xb565ff),
-                orange: rgb(0xff9f1c),
-                green: rgb(0x00f5d4),
+                bg: rgb(0x0f0f1a),
+                surface: rgb(0x161625),
+                surface2: rgb(0x1c1c30),
+                surface3: rgb(0x252540),
+                border: rgb(0x2d2d4a),
+                border2: rgb(0x3a3a5e),
+                text: rgb(0x00ffcc),
+                muted: rgb(0x7a7ab0),
+                muted2: rgb(0x4e4e7a),
+                accent: rgb(0xff00ff),
+                accent_fg: rgb(0x0f0f1a),
+                accent_dim: rgba(0xff00ff28),
+                red: rgb(0xff3e3e),
+                purple: rgb(0x9d4edd),
+                orange: rgb(0xff9100),
+                green: rgb(0x00ffcc),
                 blue: rgb(0x4cc9f0),
             },
             Self::RoseGold => ThemePalette {
                 is_light: false,
-                bg: rgb(0x150e12),
-                surface: rgb(0x20151b),
-                surface2: rgb(0x2c1d25),
-                surface3: rgb(0x3a2631),
-                border: rgb(0x472f3c),
-                border2: rgb(0x614052),
-                text: rgb(0xfaedf3),
-                muted: rgb(0xb896a6),
-                muted2: rgb(0x806270),
-                accent: rgb(0xf4a2b8),
-                accent_fg: rgb(0x180e13),
-                accent_dim: rgba(0xf4a2b828),
-                red: rgb(0xfb7185),
-                purple: rgb(0xc084fc),
-                orange: rgb(0xfdba74),
+                bg: rgb(0x1a1718),
+                surface: rgb(0x241e20),
+                surface2: rgb(0x2d2528),
+                surface3: rgb(0x382e32),
+                border: rgb(0x45383c),
+                border2: rgb(0x54454a),
+                text: rgb(0xf5edee),
+                muted: rgb(0xa69296),
+                muted2: rgb(0x7a686c),
+                accent: rgb(0xffb7c5),
+                accent_fg: rgb(0x1a1718),
+                accent_dim: rgba(0xffb7c528),
+                red: rgb(0xff6b6b),
+                purple: rgb(0xd4a5ff),
+                orange: rgb(0xffb38a),
                 green: rgb(0x6ee7b7),
                 blue: rgb(0x93c5fd),
             },
             Self::DeepContrast => ThemePalette {
                 is_light: false,
                 bg: rgb(0x000000),
-                surface: rgb(0x0a0a0a),
-                surface2: rgb(0x141414),
-                surface3: rgb(0x202020),
-                border: rgb(0x4a4a4a),
-                border2: rgb(0x707070),
+                surface: rgb(0x050505),
+                surface2: rgb(0x0a0a0a),
+                surface3: rgb(0x121212),
+                border: rgb(0x404040),
+                border2: rgb(0x666666),
                 text: rgb(0xffffff),
-                muted: rgb(0xc8c8c8),
-                muted2: rgb(0x909090),
-                accent: rgb(0xffe600),
+                muted: rgb(0x999999),
+                muted2: rgb(0x777777),
+                accent: rgb(0xffffff),
                 accent_fg: rgb(0x000000),
-                accent_dim: rgba(0xffe60030),
-                red: rgb(0xff4d4d),
-                purple: rgb(0xb39dff),
-                orange: rgb(0xffb833),
+                accent_dim: rgba(0xffffff28),
+                red: rgb(0xff0000),
+                purple: rgb(0xbf94ff),
+                orange: rgb(0xffab40),
                 green: rgb(0x4dff88),
                 blue: rgb(0x66b8ff),
             },
@@ -289,52 +294,73 @@ impl ThemeKind {
     }
 }
 
+/// All 12 Electron accent color presets (`src/theme.js` `ACCENT_COLORS`) plus Theme Default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccentOverride {
     Default,
-    AcidLime,
-    ElectricViolet,
-    CyberCyan,
-    SunsetCoral,
-    Emerald,
-    Rose,
-    Amber,
+    Lime,
+    Purple,
+    Pink,
+    Orange,
+    Blue,
+    Red,
+    Teal,
+    White,
+    Yellow,
+    Cyan,
+    Magenta,
+    Gray,
 }
 
 impl AccentOverride {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 13] = [
         Self::Default,
-        Self::AcidLime,
-        Self::ElectricViolet,
-        Self::CyberCyan,
-        Self::SunsetCoral,
-        Self::Emerald,
-        Self::Rose,
-        Self::Amber,
+        Self::Lime,
+        Self::Purple,
+        Self::Pink,
+        Self::Orange,
+        Self::Blue,
+        Self::Red,
+        Self::Teal,
+        Self::White,
+        Self::Yellow,
+        Self::Cyan,
+        Self::Magenta,
+        Self::Gray,
     ];
 
     pub fn key(self) -> Option<&'static str> {
         match self {
             Self::Default => None,
-            Self::AcidLime => Some("lime"),
-            Self::ElectricViolet => Some("violet"),
-            Self::CyberCyan => Some("cyan"),
-            Self::SunsetCoral => Some("coral"),
-            Self::Emerald => Some("emerald"),
-            Self::Rose => Some("rose"),
-            Self::Amber => Some("amber"),
+            Self::Lime => Some("lime"),
+            Self::Purple => Some("purple"),
+            Self::Pink => Some("pink"),
+            Self::Orange => Some("orange"),
+            Self::Blue => Some("blue"),
+            Self::Red => Some("red"),
+            Self::Teal => Some("teal"),
+            Self::White => Some("white"),
+            Self::Yellow => Some("yellow"),
+            Self::Cyan => Some("cyan"),
+            Self::Magenta => Some("magenta"),
+            Self::Gray => Some("gray"),
         }
     }
 
     pub fn from_key(key: Option<&str>) -> Self {
         match key {
-            Some("lime") => Self::AcidLime,
-            Some("violet") => Self::ElectricViolet,
-            Some("cyan") => Self::CyberCyan,
-            Some("coral") => Self::SunsetCoral,
-            Some("emerald") => Self::Emerald,
-            Some("rose") => Self::Rose,
-            Some("amber") => Self::Amber,
+            Some("lime") => Self::Lime,
+            Some("purple") | Some("violet") => Self::Purple,
+            Some("pink") | Some("rose") => Self::Pink,
+            Some("orange") | Some("amber") => Self::Orange,
+            Some("blue") => Self::Blue,
+            Some("red") | Some("coral") => Self::Red,
+            Some("teal") | Some("emerald") => Self::Teal,
+            Some("white") => Self::White,
+            Some("yellow") => Self::Yellow,
+            Some("cyan") => Self::Cyan,
+            Some("magenta") => Self::Magenta,
+            Some("gray") => Self::Gray,
             _ => Self::Default,
         }
     }
@@ -342,75 +368,54 @@ impl AccentOverride {
     pub fn label(self) -> &'static str {
         match self {
             Self::Default => "Theme Default",
-            Self::AcidLime => "Acid Lime",
-            Self::ElectricViolet => "Electric Violet",
-            Self::CyberCyan => "Cyber Cyan",
-            Self::SunsetCoral => "Sunset Coral",
-            Self::Emerald => "Emerald",
-            Self::Rose => "Rose",
-            Self::Amber => "Amber",
+            Self::Lime => "Lime",
+            Self::Purple => "Purple",
+            Self::Pink => "Pink",
+            Self::Orange => "Orange",
+            Self::Blue => "Blue",
+            Self::Red => "Red",
+            Self::Teal => "Teal",
+            Self::White => "White",
+            Self::Yellow => "Yellow",
+            Self::Cyan => "Cyan",
+            Self::Magenta => "Magenta",
+            Self::Gray => "Gray",
         }
     }
 
     pub fn swatch_color(self) -> Rgba {
         match self {
             Self::Default => rgb(0x888894),
-            Self::AcidLime => rgb(0xe8ff57),
-            Self::ElectricViolet => rgb(0x8b5cf6),
-            Self::CyberCyan => rgb(0x00e5ff),
-            Self::SunsetCoral => rgb(0xff6b6b),
-            Self::Emerald => rgb(0x3ddc84),
-            Self::Rose => rgb(0xf43f5e),
-            Self::Amber => rgb(0xf59e0b),
+            Self::Lime => rgb(0xc8ff57),
+            Self::Purple => rgb(0x7c6aff),
+            Self::Pink => rgb(0xff57c8),
+            Self::Orange => rgb(0xff9f43),
+            Self::Blue => rgb(0x57b8ff),
+            Self::Red => rgb(0xff5757),
+            Self::Teal => rgb(0x57ffd4),
+            Self::White => rgb(0xffffff),
+            Self::Yellow => rgb(0xffec57),
+            Self::Cyan => rgb(0x57ffec),
+            Self::Magenta => rgb(0xff57ec),
+            Self::Gray => rgb(0x888888),
         }
     }
 
     pub fn apply(self, mut p: ThemePalette) -> ThemePalette {
-        match self {
-            Self::Default => p,
-            Self::AcidLime => {
-                p.accent = rgb(0xe8ff57);
-                p.accent_fg = rgb(0x0a0a0a);
-                p.accent_dim = rgba(0xe8ff5728);
-                p
-            }
-            Self::ElectricViolet => {
-                p.accent = rgb(0x8b5cf6);
-                p.accent_fg = rgb(0xffffff);
-                p.accent_dim = rgba(0x8b5cf628);
-                p
-            }
-            Self::CyberCyan => {
-                p.accent = rgb(0x00e5ff);
-                p.accent_fg = rgb(0x061318);
-                p.accent_dim = rgba(0x00e5ff28);
-                p
-            }
-            Self::SunsetCoral => {
-                p.accent = rgb(0xff6b6b);
-                p.accent_fg = rgb(0x140707);
-                p.accent_dim = rgba(0xff6b6b28);
-                p
-            }
-            Self::Emerald => {
-                p.accent = rgb(0x3ddc84);
-                p.accent_fg = rgb(0x05140c);
-                p.accent_dim = rgba(0x3ddc8428);
-                p
-            }
-            Self::Rose => {
-                p.accent = rgb(0xf43f5e);
-                p.accent_fg = rgb(0xffffff);
-                p.accent_dim = rgba(0xf43f5e28);
-                p
-            }
-            Self::Amber => {
-                p.accent = rgb(0xf59e0b);
-                p.accent_fg = rgb(0x140d03);
-                p.accent_dim = rgba(0xf59e0b28);
-                p
-            }
+        if self == Self::Default {
+            return p;
         }
+        let c = self.swatch_color();
+        p.accent = c;
+        let lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        p.accent_fg = if lum > 0.52 { rgb(0x0a0a0a) } else { rgb(0xffffff) };
+        p.accent_dim = Rgba {
+            r: c.r,
+            g: c.g,
+            b: c.b,
+            a: 0.16,
+        };
+        p
     }
 }
 
@@ -451,6 +456,16 @@ impl ThemePalette {
     }
 }
 
+#[inline]
+pub fn lerp_rgb(a: RgbColor, b: RgbColor, t: f32) -> RgbColor {
+    let k = t.clamp(0.0, 1.0);
+    RgbColor {
+        r: (a.r as f32 + (b.r as f32 - a.r as f32) * k).round().clamp(0.0, 255.0) as u8,
+        g: (a.g as f32 + (b.g as f32 - a.g as f32) * k).round().clamp(0.0, 255.0) as u8,
+        b: (a.b as f32 + (b.b as f32 - a.b as f32) * k).round().clamp(0.0, 255.0) as u8,
+    }
+}
+
 pub fn rgb_with_alpha(c: RgbColor, alpha: f32) -> Hsla {
     let rgba_color = Rgba {
         r: c.r as f32 / 255.0,
@@ -469,7 +484,7 @@ pub fn inspector_backdrop(dominant: RgbColor, p: ThemePalette, dynamic: bool) ->
     let top = if p.is_light {
         rgb_with_alpha(dominant, 0.16)
     } else {
-        rgb_with_alpha(dominant, 0.34)
+        rgb_with_alpha(dominant, 0.36)
     };
     let bottom: Hsla = if p.is_light {
         p.surface.into()
@@ -488,27 +503,33 @@ pub fn inspector_backdrop(dominant: RgbColor, p: ThemePalette, dynamic: bool) ->
 
 pub fn player_bar_backdrop(dominant: RgbColor, p: ThemePalette, dynamic: bool) -> Background {
     let left: Hsla = if p.is_light {
-        rgba(0xffffffea).into()
+        rgba(0xffffffeb).into()
     } else {
-        rgba(0x121216eb).into()
+        rgba(0x111115ea).into()
     };
     if !dynamic {
         return linear_gradient(105.0, linear_color_stop(left, 0.0), linear_color_stop(p.surface2, 1.0));
     }
     let glow = if p.is_light {
-        rgb_with_alpha(dominant, 0.18)
+        rgb_with_alpha(dominant, 0.20)
     } else {
-        rgb_with_alpha(dominant, 0.36)
+        rgb_with_alpha(dominant, 0.38)
     };
-    linear_gradient(105.0, linear_color_stop(left, 0.15), linear_color_stop(glow, 0.92))
+    linear_gradient(105.0, linear_color_stop(left, 0.12), linear_color_stop(glow, 0.94))
+}
+
+pub fn flow_orb_gradient(accent: Rgba) -> Background {
+    let c1: Hsla = Rgba { r: accent.r, g: accent.g, b: accent.b, a: 0.95 }.into();
+    let c2: Hsla = rgb(0x7c6aff).into();
+    linear_gradient(135.0, linear_color_stop(c1, 0.0), linear_color_stop(c2, 1.0))
 }
 
 pub fn fullscreen_backdrop(dominant: RgbColor) -> Background {
     let top = rgb_with_alpha(
         RgbColor {
-            r: (dominant.r as u16 * 55 / 100) as u8,
-            g: (dominant.g as u16 * 55 / 100) as u8,
-            b: (dominant.b as u16 * 55 / 100) as u8,
+            r: (dominant.r as u16 * 58 / 100) as u8,
+            g: (dominant.g as u16 * 58 / 100) as u8,
+            b: (dominant.b as u16 * 58 / 100) as u8,
         },
         1.0,
     );
@@ -536,13 +557,21 @@ pub fn mix_card_gradient(accent: RgbColor) -> Background {
     linear_gradient(135.0, linear_color_stop(c1, 0.0), linear_color_stop(c2, 1.0))
 }
 
+pub fn genre_card_gradient(highlight: RgbColor, base: RgbColor) -> Background {
+    linear_gradient(
+        135.0,
+        linear_color_stop(rgb_with_alpha(highlight, 1.0), 0.0),
+        linear_color_stop(rgb_with_alpha(base, 1.0), 0.62),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
 
     #[test]
-    fn all_ten_themes_and_eight_accent_overrides_roundtrip() {
+    fn all_ten_themes_and_twelve_electron_accents_roundtrip() {
         assert_eq!(ThemeKind::ALL.len(), 10);
         let mut keys = HashSet::new();
         let mut names = HashSet::new();
@@ -554,7 +583,7 @@ mod tests {
             assert_eq!(p.is_light, tk == ThemeKind::Light);
         }
 
-        assert_eq!(AccentOverride::ALL.len(), 8);
+        assert_eq!(AccentOverride::ALL.len(), 13);
         for acc in AccentOverride::ALL {
             assert_eq!(AccentOverride::from_key(acc.key()), acc);
             let applied = ThemeKind::Dark.palette_with_accent(acc);

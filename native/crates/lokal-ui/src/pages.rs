@@ -4,7 +4,6 @@ use crate::widgets::{
     accent_color_for_index, artwork_box, bounds_tracker, mix_collage, pill_button, quality_badge,
     spectrum_bars,
 };
-use chrono::Timelike;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
@@ -19,14 +18,13 @@ use std::time::Duration;
 
 pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<LokalApp>) -> AnyElement {
     let p = app.palette();
-    let hour = chrono::Local::now().hour();
-    let greeting = if hour < 12 {
-        "Good morning"
-    } else if hour < 18 {
-        "Good afternoon"
-    } else {
-        "Good evening"
-    };
+    let msg = lokal_core::greeting::personalized_home_messages(
+        &app.play_history,
+        &app.library.id_to_index,
+        &app.library.tracks,
+    );
+    let greeting = msg.headline;
+    let subheader = msg.subheader;
 
     let stats = app.library.stats.clone();
     let lossless_total = stats.atmos_count + stats.hires_count + stats.lossless_count;
@@ -73,7 +71,7 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
                             div()
                                 .text_size(px(13.0))
                                 .text_color(p.muted)
-                                .child("Your music, mixes, listening history, and native Rust audio engine"),
+                                .child(subheader),
                         ),
                 )
                 .child(
@@ -116,7 +114,7 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
         );
     }
 
-    // Sub-tab pill bar (faithful to home.webp: LOCAL | MIXES | HISTORY)
+    // Sub-tab pill bar (1:1 Electron Home.jsx: LOCAL | DISCOVERY | FLOW | RELEASES | HISTORY)
     content = content.child(
         div()
             .flex()
@@ -131,10 +129,29 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
                     })),
             )
             .child(
-                pill_button("MIXES", app.home_tab == HomeTab::Mixes, p)
-                    .id("home-tab-mixes")
+                pill_button("DISCOVERY", app.home_tab == HomeTab::Discovery, p)
+                    .id("home-tab-discovery")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.home_tab = HomeTab::Mixes;
+                        this.home_tab = HomeTab::Discovery;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                pill_button("FLOW", app.home_tab == HomeTab::Flow, p)
+                    .id("home-tab-flow")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.home_tab = HomeTab::Flow;
+                        if this.flow_preview_indices.is_empty() {
+                            this.recompute_flow_preview();
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                pill_button("RELEASES", app.home_tab == HomeTab::Releases, p)
+                    .id("home-tab-releases")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.home_tab = HomeTab::Releases;
                         cx.notify();
                     })),
             )
@@ -147,6 +164,119 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
                     })),
             ),
     );
+
+    if app.home_tab == HomeTab::Flow {
+        content = content.child(crate::flow_page::render_flow_tab(app, p, cx));
+        return home_tab_transition(content.into_any_element(), HomeTab::Flow);
+    }
+
+    if app.home_tab == HomeTab::Discovery {
+        let mut providers = div().flex().flex_row().flex_wrap().gap(px(10.0));
+        for (idx, (name, desc)) in [
+            ("ListenBrainz", "Weekly exploration & community jams"),
+            ("Spotify", "Made For You, Discover Weekly & Liked playlists"),
+            ("Last.fm", "Top charts, similar artists & scrobbles"),
+            ("YouTube Music", "Home shelves, mixes & liked songs"),
+            ("Radio", "Live global stations & ICY metadata"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            providers = providers.child(
+                div()
+                    .id(("disc-prov", idx))
+                    .w(px(210.0))
+                    .p(px(14.0))
+                    .rounded(px(14.0))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .hover(move |s| s.bg(p.surface2).border_color(p.accent))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if name == "Radio" {
+                            this.navigate(NavPage::Radio, cx);
+                        } else {
+                            this.navigate(NavPage::Online, cx);
+                        }
+                    }))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.text)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.muted)
+                            .child(desc),
+                    ),
+            );
+        }
+        content = content
+            .child(section_label("DISCOVERY SOURCES", p))
+            .child(providers);
+        if !app.library.mixes.is_empty() {
+            content = content
+                .child(section_label("FRESH FROM YOUR LIBRARY", p))
+                .child(render_mix_cards(app, p, cx));
+        }
+        return home_tab_transition(content.into_any_element(), HomeTab::Discovery);
+    }
+
+    if app.home_tab == HomeTab::Releases {
+        let mut sorted: Vec<usize> = (0..app.library.albums.len()).collect();
+        sorted.sort_by(|&a, &b| {
+            let ya = app.library.albums[a].year.unwrap_or(0);
+            let yb = app.library.albums[b].year.unwrap_or(0);
+            yb.cmp(&ya)
+        });
+        let mut grid = div().flex().flex_row().flex_wrap().gap(px(14.0));
+        for idx in sorted.into_iter().take(24) {
+            let Some(alb) = app.library.albums.get(idx) else {
+                continue;
+            };
+            let title = alb.name.clone();
+            let artist = alb.artist.clone();
+            let year = alb.year.map(|y| y.to_string()).unwrap_or_default();
+            let art = alb.artwork_path.clone();
+            let tint = accent_color_for_index(idx);
+            grid = grid.child(
+                div()
+                    .id(("rel-alb", idx))
+                    .w(px(172.0))
+                    .p(px(10.0))
+                    .rounded(px(14.0))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .hover(move |s| s.bg(p.surface2).border_color(p.border2))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.navigate(NavPage::AlbumDetail(idx), cx);
+                    }))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(artwork_box(art.as_deref(), 150.0, 10.0, tint, p))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).truncate().child(title))
+                            .child(div().text_size(px(11.0)).text_color(p.muted).truncate().child(if year.is_empty() { artist } else { format!("{artist} · {year}") })),
+                    ),
+            );
+        }
+        content = content.child(section_label("RECENT RELEASES & ALBUMS", p)).child(grid);
+        return home_tab_transition(content.into_any_element(), HomeTab::Releases);
+    }
 
     if app.home_tab == HomeTab::History {
         let mut hist_col = div().flex().flex_col().gap(px(6.0));
@@ -213,26 +343,16 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
         return home_tab_transition(content.into_any_element(), HomeTab::History);
     }
 
-    if app.home_tab == HomeTab::Mixes {
-        let mixes = if app.library.mixes.is_empty() {
-            div()
-                .p(px(24.0))
-                .rounded(px(14.0))
-                .bg(p.surface)
-                .border_1()
-                .border_color(p.border)
-                .text_size(px(13.0))
-                .text_color(p.muted)
-                .child("Your mixes will appear here when your library has enough listening history.")
-                .into_any_element()
-        } else {
-            render_mix_cards(app, p, cx)
-        };
-        content = content.child(mixes);
-        return home_tab_transition(content.into_any_element(), HomeTab::Mixes);
+    // Empty library onboarding card
+    if app.library.tracks.is_empty() {
+        content = content.child(render_empty_onboarding(app, p, cx));
+        return home_tab_transition(content.into_any_element(), HomeTab::Overview);
     }
 
-    // Quick KPI Metrics Strip
+    // 3D iTunes Cover Flow showcase (1:1 Electron CoverFlow.jsx)
+    content = content.child(crate::cover_flow_view::render_cover_flow(app, p, cx));
+
+    // Compact library stats strip (Electron-clean, zero clutter)
     content = content.child(
         div()
             .flex()
@@ -265,10 +385,10 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
             )),
     );
 
-    // Empty library onboarding card
-    if app.library.tracks.is_empty() {
-        content = content.child(render_empty_onboarding(app, p, cx));
-        return home_tab_transition(content.into_any_element(), HomeTab::Overview);
+    if !app.library.mixes.is_empty() {
+        content = content
+            .child(section_label("YOUR MIXES", p))
+            .child(render_mix_cards(app, p, cx));
     }
 
     let picks = made_for_you_picks(&app.library.mixes, app.library.tracks.len());
@@ -598,7 +718,9 @@ mod home_tests {
 fn home_tab_transition(content: AnyElement, tab: HomeTab) -> AnyElement {
     let tab_id = match tab {
         HomeTab::Overview => "home-tab-content-local",
-        HomeTab::Mixes => "home-tab-content-mixes",
+        HomeTab::Discovery => "home-tab-content-discovery",
+        HomeTab::Flow => "home-tab-content-flow",
+        HomeTab::Releases => "home-tab-content-releases",
         HomeTab::History => "home-tab-content-history",
     };
     div()

@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod cover_flow_view;
 mod extra_pages;
+mod flow_page;
+mod modals;
 mod pages;
 mod settings_page;
 mod theme;
@@ -14,6 +17,7 @@ use gpui::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px,
 use std::borrow::Cow;
 use std::time::Instant;
 
+const CAL_SANS_VF_TTF: &[u8] = include_bytes!("../assets/CalSansVF.ttf");
 const DISPLAY_FONT_TTF: &[u8] = include_bytes!("../../../../public/HammersmithOne-Regular.ttf");
 
 fn main() {
@@ -38,9 +42,10 @@ fn main() {
     let mut startup_opt = Some(startup);
 
     gpui_platform::application().run(move |cx| {
-        let _ = cx
-            .text_system()
-            .add_fonts(vec![Cow::Borrowed(DISPLAY_FONT_TTF)]);
+        let _ = cx.text_system().add_fonts(vec![
+            Cow::Borrowed(CAL_SANS_VF_TTF),
+            Cow::Borrowed(DISPLAY_FONT_TTF),
+        ]);
 
         let bounds = Bounds::centered(None, size(px(1420.0), px(880.0)), cx);
         let payload = startup_opt.take().expect("startup payload already consumed");

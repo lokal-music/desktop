@@ -45,7 +45,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-const EMBEDDED_LOGO_PNG: &[u8] = include_bytes!("../../../../public/lokal-icon-sticker.png");
+include!(concat!(env!("OUT_DIR"), "/embedded_icon.rs"));
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavPage {
@@ -72,7 +72,9 @@ pub enum NavPage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HomeTab {
     Overview,
-    Mixes,
+    Discovery,
+    Flow,
+    Releases,
     History,
 }
 
@@ -157,6 +159,8 @@ pub enum TextInputTarget {
     TagAlbum,
     TagGenre,
     TagYear,
+    AutoEqSearch,
+    PlaylistFilter,
 }
 
 #[derive(Debug, Clone)]
@@ -303,6 +307,45 @@ pub struct LokalApp {
     // Floating overlays
     pub context_menu: Option<TrackContextMenu>,
     pub show_devices_popover: bool,
+    pub show_downloads_popover: bool,
+    pub show_pipeline_modal: bool,
+    pub show_autoeq_modal: bool,
+    pub show_search_history: bool,
+    pub autoeq_search: String,
+    pub sidebar_more_open: bool,
+    pub playlist_filter_query: String,
+
+    // Navigation history
+    pub nav_back: Vec<NavPage>,
+    pub nav_forward: Vec<NavPage>,
+
+    // Smooth animation state (60fps dominant backdrop lerp, marquee, Flow orb, LikeBurst)
+    pub displayed_dominant: RgbColor,
+    pub anim_clock: f32,
+    pub like_burst_at: Option<Instant>,
+
+    // 3D Cover Flow state
+    pub cover_flow_picks: Vec<usize>,
+    pub cover_flow_pos: f32,
+    pub cover_flow_target: Option<f32>,
+    pub cover_flow_velocity: f32,
+    pub cover_flow_flipped: bool,
+    pub cover_flow_drag_last_x: Option<f32>,
+    pub cover_flow_drag_total: f32,
+    pub cover_flow_last_tick: Option<Instant>,
+    pub cover_flow_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+
+    // Flow mood engine state
+    pub flow_active: bool,
+    pub flow_preview_indices: Vec<usize>,
+
+    // Track Waveform seekbar state
+    pub active_waveform_peaks: Vec<f32>,
+    waveform_rx: Option<Receiver<(String, Vec<f32>)>>,
+
+    // Multi-select track list state
+    pub selected_track_indices: std::collections::HashSet<usize>,
+    pub last_selected_row: Option<usize>,
 
     // Sleep Timer
     pub sleep_timer_end: Option<Instant>,
@@ -423,6 +466,7 @@ impl LokalApp {
         audio.set_speed(payload.settings.playback_speed);
         audio.set_fade_secs(payload.settings.crossfade_secs);
         audio.set_eq(payload.settings.eq_enabled, payload.settings.eq_gains);
+        audio.set_autoeq_profile(payload.settings.autoeq_profile_id.clone());
         let snapshot = audio.snapshot();
 
         let mut queue = PlayQueue::new();
@@ -529,6 +573,33 @@ impl LokalApp {
             confirm_delete_playlist_id: None,
             context_menu: None,
             show_devices_popover: false,
+            show_downloads_popover: false,
+            show_pipeline_modal: false,
+            show_autoeq_modal: false,
+            show_search_history: false,
+            autoeq_search: String::new(),
+            sidebar_more_open: false,
+            playlist_filter_query: String::new(),
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
+            displayed_dominant: RgbColor::DEFAULT_ACCENT,
+            anim_clock: 0.0,
+            like_burst_at: None,
+            cover_flow_picks: Vec::new(),
+            cover_flow_pos: 0.0,
+            cover_flow_target: None,
+            cover_flow_velocity: 0.0,
+            cover_flow_flipped: false,
+            cover_flow_drag_last_x: None,
+            cover_flow_drag_total: 0.0,
+            cover_flow_last_tick: None,
+            cover_flow_bounds: Rc::new(Cell::new(None)),
+            flow_active: false,
+            flow_preview_indices: Vec::new(),
+            active_waveform_peaks: Vec::new(),
+            waveform_rx: None,
+            selected_track_indices: std::collections::HashSet::new(),
+            last_selected_row: None,
             sleep_timer_end: None,
 
             editing_tags: false,
@@ -596,6 +667,8 @@ impl LokalApp {
         };
 
         app.recompute_filtered_tracks();
+        app.refresh_cover_flow_picks();
+        app.recompute_flow_preview();
         app.sync_remote_library();
         app.sync_remote_devices();
 
@@ -695,6 +768,14 @@ impl LokalApp {
             self.show_devices_popover = false;
             changed = true;
         }
+        if self.show_downloads_popover {
+            self.show_downloads_popover = false;
+            changed = true;
+        }
+        if self.show_search_history {
+            self.show_search_history = false;
+            changed = true;
+        }
         if changed {
             cx.notify();
         }
@@ -744,6 +825,42 @@ impl LokalApp {
     fn tick(&mut self, cx: &mut Context<Self>) {
         let prev_status = self.snapshot.status;
         self.snapshot = self.audio.snapshot();
+        self.anim_clock = (self.anim_clock + 0.033) % 3600.0;
+
+        // Smoothly interpolate displayed dominant color toward target (ArtworkBackdrop crossfade)
+        if !self.settings.performance_mode
+            && (self.displayed_dominant.r != self.current_dominant.r
+                || self.displayed_dominant.g != self.current_dominant.g
+                || self.displayed_dominant.b != self.current_dominant.b)
+        {
+            self.displayed_dominant =
+                crate::theme::lerp_rgb(self.displayed_dominant, self.current_dominant, 0.14);
+        }
+
+        // Smooth wheel/coast animation for 3D Cover Flow
+        if let Some(target) = self.cover_flow_target {
+            let diff = target - self.cover_flow_pos;
+            if diff.abs() < 0.008 {
+                self.cover_flow_pos = target;
+                self.cover_flow_target = None;
+            } else {
+                self.cover_flow_pos =
+                    lokal_core::cover_flow::flow_wheel_ease(self.cover_flow_pos, target, 33.0);
+                cx.notify();
+            }
+        }
+
+        // Drain completed waveform peak extraction
+        if let Some(ref rx) = self.waveform_rx {
+            if let Ok((tid, peaks)) = rx.try_recv() {
+                self.waveform_rx = None;
+                let _ = self.db.save_waveform_peaks(&tid, &peaks);
+                if self.current_track().map(|t| t.id.as_str()) == Some(tid.as_str()) {
+                    self.active_waveform_peaks = peaks;
+                    cx.notify();
+                }
+            }
+        }
 
         // Sleep timer expiry check
         if let Some(end) = self.sleep_timer_end {
@@ -1920,6 +2037,13 @@ impl LokalApp {
     }
 
     pub fn navigate(&mut self, page: NavPage, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.nav_back.push(self.page.clone());
+            if self.nav_back.len() > 50 {
+                self.nav_back.remove(0);
+            }
+            self.nav_forward.clear();
+        }
         if page == NavPage::Recap {
             self.recap_report = build_recap(&self.play_history, &self.library, self.recap_period);
         }
@@ -1929,10 +2053,211 @@ impl LokalApp {
         self.confirm_delete_playlist_id = None;
         self.context_menu = None;
         self.show_devices_popover = false;
+        self.show_downloads_popover = false;
+        self.show_search_history = false;
+        self.selected_track_indices.clear();
+        self.last_selected_row = None;
         self.page = page;
         self.fullscreen = FullscreenMode::None;
         self.recompute_filtered_tracks();
         cx.notify();
+    }
+
+    pub fn navigate_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(prev) = self.nav_back.pop() {
+            self.nav_forward.push(self.page.clone());
+            self.page = prev;
+            self.fullscreen = FullscreenMode::None;
+            self.recompute_filtered_tracks();
+            cx.notify();
+        }
+    }
+
+    pub fn navigate_forward(&mut self, cx: &mut Context<Self>) {
+        if let Some(next) = self.nav_forward.pop() {
+            self.nav_back.push(self.page.clone());
+            self.page = next;
+            self.fullscreen = FullscreenMode::None;
+            self.recompute_filtered_tracks();
+            cx.notify();
+        }
+    }
+
+    pub fn push_search_history(&mut self, query: &str) {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.settings
+            .search_history
+            .retain(|q| !q.eq_ignore_ascii_case(trimmed));
+        self.settings.search_history.insert(0, trimmed.to_string());
+        self.settings.search_history.truncate(12);
+        self.save_settings();
+    }
+
+    pub fn refresh_cover_flow_picks(&mut self) {
+        let total = self.library.tracks.len();
+        if total == 0 {
+            self.cover_flow_picks.clear();
+            self.cover_flow_pos = 0.0;
+            self.cover_flow_target = None;
+            return;
+        }
+        // Prefer unique albums with artwork first, shuffled deterministically by timestamp.
+        let mut seen_albums = std::collections::HashSet::new();
+        let mut candidates: Vec<usize> = Vec::new();
+        for (i, t) in self.library.tracks.iter().enumerate() {
+            if t.artwork_path.is_some() && seen_albums.insert(t.album.to_ascii_lowercase()) {
+                candidates.push(i);
+            }
+        }
+        if candidates.len() < 12 {
+            for i in 0..total {
+                if !candidates.contains(&i) {
+                    candidates.push(i);
+                }
+                if candidates.len() >= 24 {
+                    break;
+                }
+            }
+        }
+        let mut seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x517c_c1b7_2722_0a95);
+        for i in (1..candidates.len()).rev() {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let j = ((seed >> 33) as usize) % (i + 1);
+            candidates.swap(i, j);
+        }
+        candidates.truncate(21);
+        let mid = (candidates.len() / 2) as f32;
+        self.cover_flow_picks = candidates;
+        self.cover_flow_pos = mid;
+        self.cover_flow_target = None;
+        self.cover_flow_flipped = false;
+    }
+
+    pub fn flow_mood(&self) -> lokal_core::flow::FlowMood {
+        match self.settings.flow_mood.as_str() {
+            "love" => lokal_core::flow::FlowMood::Love,
+            "workout" => lokal_core::flow::FlowMood::Workout,
+            "chill" => lokal_core::flow::FlowMood::Chill,
+            "party" => lokal_core::flow::FlowMood::Party,
+            "focus" => lokal_core::flow::FlowMood::Focus,
+            "melancholy" => lokal_core::flow::FlowMood::Melancholy,
+            _ => lokal_core::flow::FlowMood::Flow,
+        }
+    }
+
+    pub fn set_flow_mood(&mut self, mood: lokal_core::flow::FlowMood, cx: &mut Context<Self>) {
+        self.settings.flow_mood = mood.label().to_ascii_lowercase();
+        self.recompute_flow_preview();
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn cycle_flow_genre(&mut self, genre: &str, cx: &mut Context<Self>) {
+        let key = genre.trim().to_ascii_lowercase();
+        let next = match self.settings.flow_tuner.genres.get(&key).copied() {
+            None => Some(true),        // boost
+            Some(true) => Some(false), // exclude
+            Some(false) => None,       // neutral
+        };
+        match next {
+            Some(v) => {
+                self.settings.flow_tuner.genres.insert(key, v);
+            }
+            None => {
+                self.settings.flow_tuner.genres.remove(&key);
+            }
+        }
+        self.recompute_flow_preview();
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn recompute_flow_preview(&mut self) {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(42);
+        self.flow_preview_indices = lokal_core::flow::pick_flow_indices(
+            &self.library.tracks,
+            self.flow_mood(),
+            &self.settings.flow_tuner,
+            30,
+            &std::collections::HashSet::new(),
+            seed,
+        );
+    }
+
+    pub fn start_flow_session(&mut self, cx: &mut Context<Self>) {
+        self.recompute_flow_preview();
+        if self.flow_preview_indices.is_empty() {
+            self.toast("No matching tracks for this Flow mood");
+            cx.notify();
+            return;
+        }
+        self.flow_active = true;
+        let list = self.flow_preview_indices.clone();
+        self.play_list(list, 0, cx);
+        self.toast(format!("Playing {} Flow", self.flow_mood().label()));
+    }
+
+    pub fn save_flow_as_playlist(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .flow_preview_indices
+            .iter()
+            .filter_map(|&i| self.library.tracks.get(i).map(|t| t.id.clone()))
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let name = format!("{} Flow Mix", self.flow_mood().label());
+        if let Ok(pl) = self.db.create_playlist(&name) {
+            for tid in &ids {
+                let _ = self.db.add_track_to_playlist(&pl.id, tid);
+            }
+            self.playlists = self.db.load_playlists().unwrap_or_default();
+            self.toast(format!("Saved \"{name}\" ({} tracks)", ids.len()));
+            cx.notify();
+        }
+    }
+
+    pub fn set_autoeq_profile(&mut self, profile_id: Option<String>, cx: &mut Context<Self>) {
+        self.settings.autoeq_profile_id = profile_id.clone();
+        self.audio.set_autoeq_profile(profile_id.clone());
+        self.save_settings();
+        if let Some(id) = profile_id.as_deref() {
+            if let Some(prof) = lokal_core::autoeq::find_profile(id) {
+                self.toast(format!("AutoEQ enabled: {}", prof.display_name()));
+            }
+        } else {
+            self.toast("AutoEQ disabled");
+        }
+        cx.notify();
+    }
+
+    pub fn like_burst_progress(&self) -> f32 {
+        let Some(at) = self.like_burst_at else {
+            return 0.0;
+        };
+        let p = at.elapsed().as_secs_f32() / 0.55;
+        if p >= 1.0 { 0.0 } else { p }
+    }
+
+    pub fn navigate_to_artist_name(&mut self, name: &str, cx: &mut Context<Self>) {
+        let target = name.trim().to_ascii_lowercase();
+        if let Some(idx) = self.library.artists.iter().position(|a| {
+            let al = a.name.to_ascii_lowercase();
+            al == target || al.contains(&target)
+        }) {
+            self.navigate(NavPage::ArtistDetail(idx), cx);
+        }
     }
 
     pub fn navigate_to_track_album(&mut self, track_idx: usize, cx: &mut Context<Self>) {
@@ -2227,6 +2552,28 @@ impl LokalApp {
             self.audio.set_replaygain_db(rg_db);
         } else {
             self.audio.set_replaygain_db(None);
+        }
+
+        // Load cached waveform peaks or extract in background for Waveform seekbar
+        if let Some(peaks) = self.db.get_waveform_peaks(&track.id) {
+            self.active_waveform_peaks = peaks;
+            self.waveform_rx = None;
+        } else {
+            self.active_waveform_peaks.clear();
+            let fp = PathBuf::from(&track.file_path);
+            if fp.exists() {
+                let tid = track.id.clone();
+                let (tx, rx) = mpsc::channel();
+                self.waveform_rx = Some(rx);
+                std::thread::spawn(move || {
+                    if let Ok(peaks) = lokal_core::waveform::extract_waveform_peaks(
+                        &fp,
+                        lokal_core::waveform::DEFAULT_WAVEFORM_BARS,
+                    ) {
+                        let _ = tx.send((tid, peaks));
+                    }
+                });
+            }
         }
 
         // Load local/embedded/cached lyrics immediately
@@ -2549,6 +2896,7 @@ impl LokalApp {
         let _ = self.db.set_liked(&id, liked);
         if liked {
             self.library.stats.liked_count += 1;
+            self.like_burst_at = Some(Instant::now());
         } else {
             self.library.stats.liked_count = self.library.stats.liked_count.saturating_sub(1);
         }
@@ -3124,6 +3472,8 @@ impl LokalApp {
             TextInputTarget::TagAlbum => Some(&mut self.tag_album),
             TextInputTarget::TagGenre => Some(&mut self.tag_genre),
             TextInputTarget::TagYear => Some(&mut self.tag_year),
+            TextInputTarget::AutoEqSearch => Some(&mut self.autoeq_search),
+            TextInputTarget::PlaylistFilter => Some(&mut self.playlist_filter_query),
         }
     }
 
@@ -3225,7 +3575,9 @@ impl LokalApp {
                             self.toast("Device name updated");
                             cx.notify();
                         }
-                        TextInputTarget::SettingsSearch => {
+                        TextInputTarget::SettingsSearch
+                        | TextInputTarget::AutoEqSearch
+                        | TextInputTarget::PlaylistFilter => {
                             self.input_target = TextInputTarget::None;
                             cx.notify();
                         }
@@ -3236,15 +3588,26 @@ impl LokalApp {
                         | TextInputTarget::TagYear => self.save_edited_tags(cx),
                         TextInputTarget::GlobalSearch => {
                             self.input_target = TextInputTarget::None;
-                            if !matches!(
-                                self.page,
-                                NavPage::Library
-                                    | NavPage::Liked
-                                    | NavPage::Playlist(_)
-                                    | NavPage::SmartPlaylist(_)
-                            ) {
-                                self.page = NavPage::Library;
-                                self.recompute_filtered_tracks();
+                            self.show_search_history = false;
+                            let q = self.search_query.clone();
+                            if q.starts_with("http://") || q.starts_with("https://") {
+                                self.paste_link_url = q;
+                                self.page = NavPage::Online;
+                            } else {
+                                self.push_search_history(&q);
+                                if !matches!(
+                                    self.page,
+                                    NavPage::Library
+                                        | NavPage::Liked
+                                        | NavPage::Playlist(_)
+                                        | NavPage::SmartPlaylist(_)
+                                        | NavPage::Genres
+                                        | NavPage::Albums
+                                        | NavPage::Artists
+                                ) {
+                                    self.page = NavPage::Library;
+                                    self.recompute_filtered_tracks();
+                                }
                             }
                             cx.notify();
                         }

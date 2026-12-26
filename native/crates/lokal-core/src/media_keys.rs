@@ -1,5 +1,7 @@
 use crate::model::{PlaybackStatus, Track};
-use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig};
+use souvlaki::{MediaControls, MediaMetadata, MediaPlayback, MediaPosition};
+#[cfg(not(target_os = "windows"))]
+use souvlaki::{MediaControlEvent, PlatformConfig};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 

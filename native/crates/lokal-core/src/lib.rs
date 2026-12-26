@@ -1,11 +1,18 @@
+pub mod artist_split;
 pub mod artwork;
 pub mod audio;
+pub mod autoeq;
 pub mod cast;
+pub mod cover_flow;
 pub mod db;
 pub mod discord;
 pub mod dsp;
+pub mod flow;
+pub mod genre_taxonomy;
+pub mod greeting;
 pub mod library;
 pub mod lyrics;
+pub mod lyrics_physics;
 pub mod media_keys;
 pub mod model;
 pub mod online;
@@ -21,6 +28,7 @@ pub mod spectral;
 pub mod tagger;
 pub mod telemetry;
 pub mod watcher;
+pub mod waveform;
 
 #[cfg(test)]
 mod tests {

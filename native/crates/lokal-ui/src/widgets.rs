@@ -344,3 +344,268 @@ pub fn accent_color_for_index(idx: usize) -> RgbColor {
     ];
     PALETTE[idx % PALETTE.len()]
 }
+
+/// Procedural v2 CD brand mark (used when the tracked PNG icon is absent or in compact headers).
+pub fn cd_brand_mark(size_px: f32, accent: gpui::Rgba) -> AnyElement {
+    let mid = size_px * 0.42;
+    let hole = (size_px * 0.19).max(4.0);
+    div()
+        .w(px(size_px))
+        .h(px(size_px))
+        .rounded_full()
+        .flex_shrink_0()
+        .border_1()
+        .border_color(rgba(0xffffff33))
+        .bg(crate::theme::flow_orb_gradient(accent))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .w(px(mid))
+                .h(px(mid))
+                .rounded_full()
+                .border_1()
+                .border_color(rgba(0xffffff66))
+                .bg(rgba(0x0a0a0acc))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(hole))
+                        .h(px(hole))
+                        .rounded_full()
+                        .bg(rgba(0x000000ee))
+                        .border_1()
+                        .border_color(rgba(0xffffff44)),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Interactive Waveform seekbar matching Electron's `Waveform.jsx`.
+pub fn waveform_seekbar(
+    peaks: &[f32],
+    progress_ratio: f32,
+    height_px: f32,
+    accent: gpui::Rgba,
+    p: ThemePalette,
+) -> AnyElement {
+    let played = progress_ratio.clamp(0.0, 1.0);
+    let count = peaks.len().max(1);
+    let mut row = div()
+        .w_full()
+        .h(px(height_px))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0));
+
+    for (i, &amp) in peaks.iter().enumerate() {
+        let bar_pos = (i as f32 + 0.5) / count as f32;
+        let is_played = bar_pos <= played;
+        let h = (amp.clamp(0.08, 1.0) * height_px * 0.88).max(3.0);
+        let color: gpui::Hsla = if is_played {
+            accent.into()
+        } else if p.is_light {
+            rgba(0x00000028).into()
+        } else {
+            rgba(0xffffff2e).into()
+        };
+        row = row.child(
+            div()
+                .flex_1()
+                .h(px(h))
+                .rounded(px(999.0))
+                .bg(color),
+        );
+    }
+    row.into_any_element()
+}
+
+/// Dual drifting rings indicator matching Electron's `MixingMark.jsx` (AutoMix active).
+pub fn mixing_mark(phase_secs: f32, accent: gpui::Rgba) -> AnyElement {
+    let drift = (phase_secs * 2.1).sin() * 2.5;
+    div()
+        .relative()
+        .w(px(18.0))
+        .h(px(10.0))
+        .flex_shrink_0()
+        .child(
+            div()
+                .absolute()
+                .left(px(drift.max(0.0)))
+                .top(px(0.0))
+                .w(px(10.0))
+                .h(px(10.0))
+                .rounded_full()
+                .border_1()
+                .border_color(accent),
+        )
+        .child(
+            div()
+                .absolute()
+                .right(px(drift.max(0.0)))
+                .top(px(0.0))
+                .w(px(10.0))
+                .h(px(10.0))
+                .rounded_full()
+                .border_1()
+                .border_color(rgba(0xffffff99)),
+        )
+        .into_any_element()
+}
+
+/// 3 liquid droplet lyric break dots matching Electron's `LyricBreakDots.jsx`.
+pub fn lyric_break_dots(
+    frame: &lokal_core::lyrics_physics::BreakDotsFrame,
+    scale: f32,
+) -> AnyElement {
+    let s = scale.clamp(0.4, 2.2);
+    let w = lokal_core::lyrics_physics::DOTS_WIDTH * s;
+    let h = lokal_core::lyrics_physics::DOTS_HEIGHT * s;
+    let mut box_el = div()
+        .relative()
+        .w(px(w))
+        .h(px(h))
+        .flex_shrink_0();
+
+    if !frame.visible {
+        return box_el.into_any_element();
+    }
+
+    for dot in &frame.dots {
+        let r = (dot.r * s).max(1.0);
+        let alpha = (frame.alpha * (0.28 + 0.72 * dot.b)).clamp(0.0, 1.0);
+        let left = dot.x * s - r;
+        let top = dot.y * s - r;
+        box_el = box_el.child(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(r * 2.0))
+                .h(px(r * 2.0))
+                .rounded_full()
+                .bg(gpui::Rgba {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: alpha,
+                }),
+        );
+    }
+    box_el.into_any_element()
+}
+
+/// Radial heart burst ring matching Electron's `LikeBurst.jsx` (0.0..=1.0 progress).
+pub fn like_burst_dots(progress: f32, accent: gpui::Rgba) -> AnyElement {
+    let t = progress.clamp(0.0, 1.0);
+    let mut container = div().relative().w(px(36.0)).h(px(36.0));
+    if t <= 0.0 || t >= 1.0 {
+        return container.into_any_element();
+    }
+    let radius = 8.0 + t * 14.0;
+    let dot_size = (4.5 * (1.0 - t)).max(1.0);
+    let alpha = (1.0 - t).powf(0.8);
+    for i in 0..8 {
+        let angle = (i as f32 / 8.0) * std::f32::consts::TAU;
+        let cx = 18.0 + angle.cos() * radius - dot_size * 0.5;
+        let cy = 18.0 + angle.sin() * radius - dot_size * 0.5;
+        container = container.child(
+            div()
+                .absolute()
+                .left(px(cx))
+                .top(px(cy))
+                .w(px(dot_size))
+                .h(px(dot_size))
+                .rounded_full()
+                .bg(gpui::Rgba {
+                    r: accent.r,
+                    g: accent.g,
+                    b: accent.b,
+                    a: alpha,
+                }),
+        );
+    }
+    container.into_any_element()
+}
+
+/// Chromatic EQ frequency response curve visualizer (`-15 dB .. +15 dB`).
+pub fn eq_response_curve(db_points: &[f32], height_px: f32, accent: gpui::Rgba, p: ThemePalette) -> AnyElement {
+    let mut row = div()
+        .relative()
+        .w_full()
+        .h(px(height_px))
+        .rounded(px(10.0))
+        .bg(p.bg)
+        .border_1()
+        .border_color(p.border)
+        .overflow_hidden()
+        .flex()
+        .flex_row()
+        .items_center()
+        .px(px(6.0))
+        .gap(px(1.5));
+
+    // Zero-dB center line
+    row = row.child(
+        div()
+            .absolute()
+            .left(px(0.0))
+            .right(px(0.0))
+            .top(px(height_px * 0.5))
+            .h(px(1.0))
+            .bg(p.border),
+    );
+
+    for &db in db_points {
+        let norm = (db / 15.0).clamp(-1.0, 1.0);
+        let y_offset = -norm * (height_px * 0.38);
+        let color: gpui::Hsla = if norm.abs() < 0.05 {
+            p.muted2.into()
+        } else {
+            accent.into()
+        };
+        row = row.child(
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(3.0))
+                        .h(px(3.0))
+                        .rounded_full()
+                        .mt(px(y_offset.max(0.0)))
+                        .mb(px((-y_offset).max(0.0)))
+                        .bg(color),
+                ),
+        );
+    }
+    row.into_any_element()
+}
+
+/// Marquee horizontal scroll offset helper matching Electron's `MarqueeText.jsx`.
+pub fn marquee_display(text: &str, max_chars: usize, time_secs: f32) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars || max_chars < 6 {
+        return text.to_string();
+    }
+    let overflow = chars.len() - max_chars;
+    let cycle = (overflow as f32 * 0.28 + 3.0).max(4.0);
+    let u = (time_secs % (cycle * 2.0)) / cycle;
+    let ping_pong = if u <= 1.0 { u } else { 2.0 - u };
+    let eased = if ping_pong < 0.18 {
+        0.0
+    } else if ping_pong > 0.82 {
+        1.0
+    } else {
+        (ping_pong - 0.18) / 0.64
+    };
+    let start = (eased * overflow as f32).round() as usize;
+    let end = (start + max_chars).min(chars.len());
+    chars[start..end].iter().collect()
+}

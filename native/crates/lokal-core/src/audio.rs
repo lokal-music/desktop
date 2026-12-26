@@ -1,3 +1,4 @@
+use crate::autoeq::{ParametricEq, find_profile};
 use crate::dsp::{SPECTRUM_BANDS, SpectrumAnalyzer, TenBandEq, soft_limit_sample};
 use crate::model::{AudioPipelineInfo, PlaybackStatus};
 use anyhow::{Context, Result, anyhow};
@@ -75,6 +76,7 @@ struct SharedPlaybackState {
     track_ended: AtomicBool,
     eq_dirty: AtomicBool,
     eq_settings: Mutex<EqSettings>,
+    autoeq_profile_id: Mutex<Option<String>>,
     spectrum: Mutex<[f32; SPECTRUM_BANDS]>,
     pipeline: Mutex<AudioPipelineInfo>,
     last_error: Mutex<Option<String>>,
@@ -97,6 +99,7 @@ impl SharedPlaybackState {
             track_ended: AtomicBool::new(false),
             eq_dirty: AtomicBool::new(false),
             eq_settings: Mutex::new(EqSettings::default()),
+            autoeq_profile_id: Mutex::new(None),
             spectrum: Mutex::new([0.0; SPECTRUM_BANDS]),
             pipeline: Mutex::new(AudioPipelineInfo::default()),
             last_error: Mutex::new(None),
@@ -579,9 +582,18 @@ impl AudioEngine {
 
         let shared_cb = Arc::clone(&self.shared);
         let mut eq = TenBandEq::new(out_sr);
+        let mut parametric_eq = ParametricEq::new(out_sr);
         {
             let cfg = shared_cb.eq_settings.lock();
             eq.configure(cfg.enabled, cfg.gains_db);
+        }
+        {
+            let pid = shared_cb.autoeq_profile_id.lock().clone();
+            if let Some(ref id) = pid {
+                if let Some(prof) = find_profile(id) {
+                    parametric_eq.configure(prof.preamp_db, &prof.bands);
+                }
+            }
         }
         let mut analyzer = SpectrumAnalyzer::new();
         let mut frames_since_fft = 0usize;
@@ -594,6 +606,11 @@ impl AudioEngine {
                     if shared_cb.eq_dirty.swap(false, Ordering::AcqRel) {
                         let cfg = shared_cb.eq_settings.lock();
                         eq.configure(cfg.enabled, cfg.gains_db);
+                        let pid = shared_cb.autoeq_profile_id.lock().clone();
+                        match pid.as_deref().and_then(find_profile) {
+                            Some(prof) => parametric_eq.configure(prof.preamp_db, &prof.bands),
+                            None => parametric_eq.clear(),
+                        }
                     }
 
                     let playing = shared_cb.is_playing.load(Ordering::Acquire);
@@ -630,13 +647,18 @@ impl AudioEngine {
                             if fade_s > 0.1 && !is_live && dur_s > fade_s * 2.0 {
                                 let t = (played_start + frames_consumed) as f64 / sr_f;
                                 if t < fade_s {
-                                    env = (t / fade_s).clamp(0.0, 1.0) as f32;
+                                    // Equal-power sine fade-in
+                                    let u = (t / fade_s).clamp(0.0, 1.0);
+                                    env = (u * std::f64::consts::FRAC_PI_2).sin() as f32;
                                 } else if dur_s - t < fade_s {
-                                    env = ((dur_s - t) / fade_s).clamp(0.0, 1.0) as f32;
+                                    // Equal-power cosine fade-out
+                                    let u = ((dur_s - t) / fade_s).clamp(0.0, 1.0);
+                                    env = (u * std::f64::consts::FRAC_PI_2).sin() as f32;
                                 }
                             }
                             let g = base_gain * env;
                             let (el, er) = eq.process_stereo(scratch[0], scratch[1]);
+                            let (el, er) = parametric_eq.process_stereo(el, er);
                             if g > 1.001 {
                                 (soft_limit_sample(el * g), soft_limit_sample(er * g))
                             } else {
@@ -686,7 +708,7 @@ impl AudioEngine {
                             .clamp(0.0, 100.0) as u8;
                         if let Some(mut p) = shared_cb.pipeline.try_lock() {
                             p.buffer_fill_pct = fill_pct;
-                            p.eq_active = eq.is_active();
+                            p.eq_active = eq.is_active() || parametric_eq.is_active();
                             p.resampled = p.source_sample_rate != p.output_sample_rate
                                 || (shared_cb.speed() - 1.0).abs() > 0.01;
                             p.volume_attenuated = (base_gain - 1.0).abs() > 0.01;
@@ -769,6 +791,15 @@ impl AudioEngine {
     pub fn set_eq(&self, enabled: bool, gains_db: [f32; 10]) {
         *self.shared.eq_settings.lock() = EqSettings { enabled, gains_db };
         self.shared.eq_dirty.store(true, Ordering::Release);
+    }
+
+    pub fn set_autoeq_profile(&self, profile_id: Option<String>) {
+        *self.shared.autoeq_profile_id.lock() = profile_id;
+        self.shared.eq_dirty.store(true, Ordering::Release);
+    }
+
+    pub fn autoeq_profile_id(&self) -> Option<String> {
+        self.shared.autoeq_profile_id.lock().clone()
     }
 
     pub fn eq_settings(&self) -> EqSettings {

@@ -12,6 +12,18 @@ fn default_download_format() -> DownloadFormat {
     DownloadFormat::Flac
 }
 
+fn default_sidebar_width() -> f32 {
+    244.0
+}
+
+fn default_inspector_width() -> f32 {
+    316.0
+}
+
+fn default_player_visualizer() -> String {
+    "waveform".to_string()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -116,6 +128,28 @@ pub struct AppSettings {
     /// User-installed Eclipse Music / Lokal protocol addons.
     pub installed_addons: Vec<InstalledAddon>,
     pub favorite_stations: Vec<RadioStation>,
+
+    // Electron 22.0 parity UI & DSP preferences
+    pub sidebar_collapsed: bool,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: f32,
+    #[serde(default = "default_inspector_width")]
+    pub inspector_width: f32,
+    pub autoeq_profile_id: Option<String>,
+    #[serde(default = "default_player_visualizer")]
+    pub player_visualizer_mode: String,
+    pub performance_mode: bool,
+    pub auto_show_fullscreen_lyrics: bool,
+    #[serde(default = "default_true")]
+    pub fullscreen_track_details: bool,
+    pub wasapi_exclusive: bool,
+    pub automix_enabled: bool,
+    pub search_history: Vec<String>,
+    pub pinned_playlists: Vec<String>,
+    pub keep_comma_artists: Vec<String>,
+    pub flow_mood: String,
+    pub flow_tuner: crate::flow::FlowTuner,
+    pub onboarding_completed: bool,
 }
 
 impl Default for AppSettings {
@@ -157,6 +191,22 @@ impl Default for AppSettings {
             min_track_duration_secs: 0,
             installed_addons: Vec::new(),
             favorite_stations: Vec::new(),
+            sidebar_collapsed: false,
+            sidebar_width: default_sidebar_width(),
+            inspector_width: default_inspector_width(),
+            autoeq_profile_id: None,
+            player_visualizer_mode: default_player_visualizer(),
+            performance_mode: false,
+            auto_show_fullscreen_lyrics: false,
+            fullscreen_track_details: true,
+            wasapi_exclusive: false,
+            automix_enabled: false,
+            search_history: Vec::new(),
+            pinned_playlists: Vec::new(),
+            keep_comma_artists: Vec::new(),
+            flow_mood: "flow".to_string(),
+            flow_tuner: crate::flow::FlowTuner::default(),
+            onboarding_completed: true,
         }
     }
 }

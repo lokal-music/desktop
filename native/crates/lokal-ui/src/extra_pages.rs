@@ -1,5 +1,5 @@
 use crate::app::{LokalApp, NavPage, TextInputTarget};
-use crate::theme::{ThemePalette, mix_card_gradient};
+use crate::theme::{ThemePalette, genre_card_gradient};
 use crate::widgets::{accent_color_for_index, artwork_box, pill_button};
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -385,52 +385,96 @@ pub fn render_recap(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<L
 
 pub fn render_genres(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<LokalApp>) -> AnyElement {
     let p = app.palette();
-    let q = app.search_query.to_ascii_lowercase();
-    let mut grid = div().flex().flex_row().flex_wrap().gap(px(14.0));
+    let q = app.search_query.trim().to_ascii_lowercase();
 
+    // Group genres into parent families matching Electron's `genreTaxonomy.json`.
+    let mut grouped: std::collections::BTreeMap<String, Vec<(usize, String, usize, f64)>> =
+        std::collections::BTreeMap::new();
     for (idx, g) in app.library.genres.iter().enumerate() {
-        if !q.is_empty() && !g.name.to_ascii_lowercase().contains(&q) {
+        if lokal_core::genre_taxonomy::is_noise_genre(&g.name) {
             continue;
         }
-        let tint = accent_color_for_index(idx);
-        let name = g.name.clone();
-        let meta = format!(
-            "{} tracks · {}",
-            g.track_indices.len(),
-            format_duration(g.total_duration_secs)
-        );
-        grid = grid.child(
+        let parent = lokal_core::genre_taxonomy::parent_genre(&g.name);
+        if !q.is_empty()
+            && !g.name.to_ascii_lowercase().contains(&q)
+            && !parent.to_ascii_lowercase().contains(&q)
+        {
+            continue;
+        }
+        grouped
+            .entry(parent)
+            .or_default()
+            .push((idx, g.name.clone(), g.track_indices.len(), g.total_duration_secs));
+    }
+
+    let mut sections = div().flex().flex_col().gap(px(22.0));
+    for (parent_name, items) in grouped {
+        let mut grid = div().flex().flex_row().flex_wrap().gap(px(14.0));
+        let total_tracks: usize = items.iter().map(|i| i.2).sum();
+        for (idx, name, count, dur_secs) in items {
+            let tone = lokal_core::genre_taxonomy::genre_tone_for(&name);
+            let meta = format!("{} tracks · {}", count, format_duration(dur_secs));
+            grid = grid.child(
+                div()
+                    .id(("genre-card", idx))
+                    .w(px(216.0))
+                    .h(px(108.0))
+                    .p(px(16.0))
+                    .rounded(px(16.0))
+                    .bg(genre_card_gradient(tone.highlight, tone.base))
+                    .border_1()
+                    .border_color(rgba(0xffffff24))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(rgba(0xffffff66)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.navigate(NavPage::GenreDetail(idx), cx);
+                    }))
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(18.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xffffff))
+                            .truncate()
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgba(0xffffffcc))
+                            .child(meta),
+                    ),
+            );
+        }
+
+        sections = sections.child(
             div()
-                .id(("genre-card", idx))
-                .w(px(216.0))
-                .h(px(108.0))
-                .p(px(16.0))
-                .rounded(px(16.0))
-                .bg(mix_card_gradient(tint))
-                .border_1()
-                .border_color(rgba(0xffffff24))
-                .cursor_pointer()
-                .hover(|s| s.border_color(rgba(0xffffff66)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.navigate(NavPage::GenreDetail(idx), cx);
-                }))
                 .flex()
                 .flex_col()
-                .justify_between()
+                .gap(px(10.0))
                 .child(
                     div()
-                        .text_size(px(18.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(0xffffff))
-                        .truncate()
-                        .child(name),
+                        .flex()
+                        .flex_row()
+                        .items_baseline()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.text)
+                                .child(parent_name),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(p.muted)
+                                .child(format!("{total_tracks} tracks")),
+                        ),
                 )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(rgba(0xffffffcc))
-                        .child(meta),
-                ),
+                .child(grid),
         );
     }
 
@@ -447,10 +491,23 @@ pub fn render_genres(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<
         .gap(px(18.0))
         .child(
             div()
-                .text_size(px(26.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(p.text)
-                .child(format!("Genres ({})", app.library.genres.len())),
+                .flex()
+                .flex_row()
+                .items_baseline()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(26.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.text)
+                        .child(format!("Genres ({})", app.library.genres.len())),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.muted)
+                        .child("Grouped by taxonomy · chromatic palette · filter with top search"),
+                ),
         )
         .when(app.library.genres.is_empty(), |d| {
             d.child(
@@ -460,7 +517,7 @@ pub fn render_genres(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<
                     .child("No genre tags found in your library yet."),
             )
         })
-        .child(grid)
+        .child(sections)
         .into_any_element()
 }
 

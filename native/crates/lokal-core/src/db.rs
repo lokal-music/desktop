@@ -153,6 +153,21 @@ impl LokalDb {
                 seconds_played INTEGER DEFAULT 0,
                 played_at INTEGER DEFAULT (unixepoch())
             );
+            CREATE TABLE IF NOT EXISTS track_waveforms (
+                track_id TEXT PRIMARY KEY,
+                peaks_json TEXT NOT NULL,
+                updated_at INTEGER DEFAULT (unixepoch())
+            );
+            CREATE TABLE IF NOT EXISTS discovery_cache (
+                cache_key TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                updated_at INTEGER DEFAULT (unixepoch())
+            );
+            CREATE TABLE IF NOT EXISTS motion_art_cache (
+                track_key TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                updated_at INTEGER DEFAULT (unixepoch())
+            );
             CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
             CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
             CREATE INDEX IF NOT EXISTS idx_ph_time ON play_history(played_at);
@@ -691,6 +706,51 @@ impl LokalDb {
             })
             .collect();
         Ok(serde_json::to_string_pretty(&rows)?)
+    }
+
+    pub fn get_waveform_peaks(&self, track_id: &str) -> Option<Vec<f32>> {
+        let raw: String = self
+            .conn
+            .query_row(
+                "SELECT peaks_json FROM track_waveforms WHERE track_id = ?1",
+                params![track_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()??;
+        serde_json::from_str::<Vec<f32>>(&raw).ok()
+    }
+
+    pub fn save_waveform_peaks(&self, track_id: &str, peaks: &[f32]) -> Result<()> {
+        let json = serde_json::to_string(peaks)?;
+        self.conn.execute(
+            "INSERT INTO track_waveforms (track_id, peaks_json, updated_at) VALUES (?1, ?2, unixepoch())
+             ON CONFLICT(track_id) DO UPDATE SET peaks_json = excluded.peaks_json, updated_at = unixepoch()",
+            params![track_id, json],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_cached_json(&self, table: &str, key: &str) -> Option<(String, i64)> {
+        let sql = match table {
+            "discovery" => "SELECT payload_json, updated_at FROM discovery_cache WHERE cache_key = ?1",
+            "motion" => "SELECT payload_json, updated_at FROM motion_art_cache WHERE track_key = ?1",
+            _ => return None,
+        };
+        self.conn
+            .query_row(sql, params![key], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .ok()?
+    }
+
+    pub fn save_cached_json(&self, table: &str, key: &str, json: &str) -> Result<()> {
+        let sql = match table {
+            "discovery" => "INSERT INTO discovery_cache (cache_key, payload_json, updated_at) VALUES (?1, ?2, unixepoch()) ON CONFLICT(cache_key) DO UPDATE SET payload_json = excluded.payload_json, updated_at = unixepoch()",
+            "motion" => "INSERT INTO motion_art_cache (track_key, payload_json, updated_at) VALUES (?1, ?2, unixepoch()) ON CONFLICT(track_key) DO UPDATE SET payload_json = excluded.payload_json, updated_at = unixepoch()",
+            _ => return Ok(()),
+        };
+        self.conn.execute(sql, params![key, json])?;
+        Ok(())
     }
 }
 
