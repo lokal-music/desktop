@@ -1,8 +1,28 @@
-# Lokal Rust 1.1.0 — Native Rust + GPUI Desktop
+# Lokal Rust 2.0.0 — Native Rust + GPUI Desktop
 
 Native Rust rewrite of Lokal Desktop built on a **zero-UI shared audio & library core (`lokal-core`)** and a **GPU-accelerated GPUI 0.3 interface (`lokal-ui`)** — zero Electron, zero Chromium, zero Node.js runtime overhead.
 
-## What's New in 1.1.0
+## What's New in 2.0.0
+
+- **Visual & Typography Parity with Electron 22.0.0:**
+  - Bundled **Cal Sans Variable Full** font (`CalSansVF.ttf`) across main chrome and fullscreen player, 10 exact Electron themes + 13 accent swatch overrides, smooth interpolated dominant-color backdrop, marquee titles, clickable multi-artist credits (preserving protected names like `Tyler, the Creator`, `AC/DC`, `Earth, Wind & Fire`), and Like-burst particle dots.
+  - Interactive iTunes-7 style **3D Cover Flow** (depth-sorted perspective quads, reflections, drag+coast physics, mouse wheel, flip-sleeve back), **Flow Mood Engine** (breathing Flow Orb, 7 moods, tuner presets, genre boost/exclude chips, Save as Playlist), and **Parent-Genre Taxonomy** with chromatic gradient cards.
+  - **Waveform Seekbar** powered by Symphonia 0.6 peak extraction persisted in SQLite `track_waveforms`, plus **AutoEQ 466+ Headphone Profiles** with real-time RBJ biquad parametric EQ and live frequency-response curve.
+- **Apple Music-Style Lyrics & 7 GPU Visualizer Modes:**
+  - **8 lyrics providers** (`Auto`, `BiniLyrics`, `BetterLyrics`, `LyricsPlus`, `Unison`, `Kugou`, `LRCLIB`, `lyrics.ovh`) + **Lokal Private JSON v1** parser, per-word lift & sweep, indented ad-libs/background vocals, and **120Hz spring-coupled 3-droplet break dots** (`>= 4s` breaks & outro).
+  - **7 fullscreen GPU visualizers** (`V` key): **Spectrum**, **Waves**, **Anomaly**, **Lightning**, **MilkDrop**, **Orbital**, and **Prism LED**.
+- **Fullscreen Player, Motion Art & Music Video:**
+  - **3000ms idle chrome auto-hide**, vertical glassy scroll **VolumePill**, **Cover + Apple Lyrics Split Mode**, and persisted `auto_show_fullscreen_lyrics` / `fullscreen_track_details`.
+  - Batched 5-edition **Spotify Canvas** resolver (`spclient` protobuf + Pathfinder fallback, cached in `motion_art_cache` with per-track disable toggle) and **Official Music Video Matcher** (blocklist + Vevo/official/duration scoring).
+- **Discovery, Catalogue, Morneye Addons & Extended Sources:**
+  - Persistent **Home → Discovery** feeds for **ListenBrainz**, **Last.fm**, **Spotify** (`sp_dc`), and **YouTube Music** cached inside SQLite `discovery_cache` with manual refresh and clear inline setup prompts.
+  - **Online Artist & Album Catalogue** (Apple Music / iTunes / Deezer visuals, multi-artist & single-to-parent-album scoring, Follow/Unfollow toggle, Albums vs Singles/EPs filter).
+  - **Morneye `.sflx` QuickJS Sandbox** (`rquickjs 0.14` with synchronous `host()` bridge + timeout enforcement) and pure-Rust **AES-128/192/256 CBC/CTR, AES-256-GCM, and Blowfish CBC/CTR** host crypto.
+  - **Soulseek (`slskd`)**, **Kouzu (lossless FLAC)**, and **Monochrome** tabs on **Online & Downloads**, plus **Library Folders Browser**, **Ctrl/Shift Multi-Select `SelectionBar`**, **3 Library Media Pre-Scanners** (Lyrics, Canvases, Music Videos), **Recap Story Card + Share Export**, and **SQLite Database Snapshot/Restore/Prune**.
+
+> **Audio Path Transparency:** Playback decodes natively through Symphonia 0.6 and outputs via CPAL 0.18 with optional 10-band EQ, 466-profile AutoEQ parametric EQ, ReplayGain, and soft-limited Volume Booster. OS-mixed, resampled, gain-scaled, or DSP-processed output is never labeled as bit-perfect.
+
+## Highlights from 1.1.0
 
 - **Lokal Link v2 — Morneye-Style Multi-Device Remote & Seamless Handoff:**
   - Pure-Rust LAN server (`:47831`) with **UDP LAN Discovery Beacon (`:47832`)**, **real-time Server-Sent Events (`/api/events`)** for 60fps interpolated scrubbing, and optional **6-digit Pairing PIN** (`X-Lokal-Pin` / `?pin=`).
@@ -74,12 +94,12 @@ sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev \
 
 ## Release & Electron Transition Strategy
 
-1. **Phase 1 — Side-by-Side Preview (`Lokal Rust 1.1.0` on tag `rust`):**
+1. **Phase 1 — Side-by-Side Preview (`Lokal Rust 2.0.0` on tag `rust`):**
    - Published on GitHub Releases under the rolling tag `rust` (`prerelease: true`, `make_latest: false`) alongside the stable Electron release (`Desktop — 22.0.0`, tag `desktop`).
    - Includes a per-user Windows NSIS installer and portable ZIP; the macOS app bundle and Linux tarball remain portable archives.
-   - Contains **no** `latest*.yml` updater manifests, so existing Electron installs and `electron-updater` stay 100% untouched while testers try `Lokal Rust 1.1.0` with their existing `lokal.db` and submit feedback.
+   - Contains **no** `latest*.yml` updater manifests, so existing Electron installs and `electron-updater` stay 100% untouched while testers try `Lokal Rust 2.0.0` with their existing `lokal.db` and submit feedback.
    - `scripts/desktop_releases.py` explicitly preserves the `rust` tag and release during Electron release cleanup.
-   - Trigger publication anytime via `.github/workflows/rust-alpha.yml` (`workflow_dispatch` with `publish_release: true`, or pushing a `rust-v*` tag such as `rust-v1.1.0`).
+   - Trigger publication anytime via `.github/workflows/rust-alpha.yml` (`workflow_dispatch` with `publish_release: true`, or pushing a `rust-v*` tag such as `rust-v2.0.0`).
 2. **Phase 2 — Seamless Electron → Rust Cutover (Future `desktop` release):**
    - Once community testing and parity sign-off are complete, package the native Rust binary into the standard platform installers (`.exe` NSIS, `.dmg` + `-mac.zip`, `.AppImage` + `.deb`) with matching `latest*.yml` manifests at a version newer than Electron (`23.0.0+`) on the `desktop` rolling tag.
    - Existing Electron installations automatically download and replace Electron with the native Rust app through the built-in updater, preserving `lokal.db` without migration.
