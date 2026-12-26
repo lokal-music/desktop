@@ -220,6 +220,40 @@ pub fn resolve_spotify_track_uris(
     ranked.into_iter().take(5).map(|(_, u)| u).collect()
 }
 
+/// Mints a short-lived Web Player Bearer token from a user's opt-in `sp_dc` cookie.
+pub fn mint_spotify_access_token(sp_dc: &str) -> Option<String> {
+    let cookie = sp_dc.trim();
+    if cookie.is_empty() {
+        return None;
+    }
+    let mut resp = agent()
+        .get("https://open.spotify.com/get_access_token?reason=transport&productType=web_player")
+        .header("User-Agent", BROWSER_UA)
+        .header("Cookie", &format!("sp_dc={cookie}"))
+        .header("App-Platform", "WebPlayer")
+        .call()
+        .ok()?;
+    let val: Value = resp.body_mut().read_json().ok()?;
+    if val.get("isAnonymous").and_then(|v| v.as_bool()) == Some(true) {
+        return None;
+    }
+    val.get("accessToken")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
+/// Convenience helper: mints an access token from `sp_dc` and resolves Canvas across 5 ranked editions.
+pub fn fetch_spotify_canvas_for_cookie(
+    title: &str,
+    artist: &str,
+    album: &str,
+    sp_dc: &str,
+) -> Option<MotionCover> {
+    let token = mint_spotify_access_token(sp_dc)?;
+    fetch_spotify_canvas(title, artist, album, &token, "")
+}
+
 /// Fetches a Spotify Canvas URL across up to 5 ranked editions in 1 batched protobuf call,
 /// falling back to Pathfinder GraphQL `canvas` query if needed.
 pub fn fetch_spotify_canvas(

@@ -266,8 +266,71 @@ pub fn render_recap(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<L
                                 .child("Computed natively from your shared lokal.db play_history"),
                         ),
                 )
-                .child(period_bar),
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            pill_button(
+                                if app.show_recap_story { "◉ Story Card" } else { "Story Card" },
+                                app.show_recap_story,
+                                p,
+                            )
+                            .id("recap-story-toggle")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_recap_story = !this.show_recap_story;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            pill_button("↗ Share Card", false, p)
+                                .id("recap-share-btn")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.export_recap_share_card(cx);
+                                })),
+                        )
+                        .child(period_bar),
+                ),
         )
+        .when(app.show_recap_story && rep.total_plays > 0, |d| {
+            let top_a = rep.top_artists.first().map(|a| a.name.clone()).unwrap_or_else(|| "—".into());
+            let top_t = rep.top_tracks.first().map(|t| t.name.clone()).unwrap_or_else(|| "—".into());
+            let top_g = rep.top_genres.first().map(|g| g.name.clone()).unwrap_or_else(|| "—".into());
+            d.child(
+                div()
+                    .p(px(28.0))
+                    .rounded(px(20.0))
+                    .bg(crate::theme::mix_card_gradient(app.current_dominant))
+                    .border_1()
+                    .border_color(rgba(0xffffff28))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgba(0xffffffaa))
+                            .child(format!("LOKAL RECAP STORY · {}", app.recap_period.label().to_uppercase())),
+                    )
+                    .child(
+                        div()
+                            .font_family(crate::theme::FONT_DISPLAY)
+                            .text_size(px(36.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xffffff))
+                            .child(format!("{:.0} minutes of pure listening", rep.total_minutes)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.5))
+                            .text_color(rgba(0xffffffdd))
+                            .child(format!("Top Artist: {top_a}  ·  Top Track: {top_t}  ·  Top Genre: {top_g}")),
+                    ),
+            )
+        })
         // KPI row
         .child(
             div()

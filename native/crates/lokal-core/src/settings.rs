@@ -66,6 +66,15 @@ pub struct RadioStation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MorneyeAddonEntry {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub script_path: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub theme: String,
@@ -150,6 +159,20 @@ pub struct AppSettings {
     pub flow_mood: String,
     pub flow_tuner: crate::flow::FlowTuner,
     pub onboarding_completed: bool,
+
+    // Wave 5 opt-in accounts, addons & sources (never committed; stored in lokal.db only)
+    pub listenbrainz_username: String,
+    pub lastfm_username: String,
+    pub lastfm_api_key: String,
+    pub spotify_sp_dc: String,
+    pub ytm_cookies: String,
+    pub slskd_url: String,
+    pub slskd_api_key: String,
+    pub kouzu_api_key: String,
+    pub monochrome_base_url: String,
+    pub followed_artists: Vec<String>,
+    pub disabled_canvas_tracks: Vec<String>,
+    pub morneye_addons: Vec<MorneyeAddonEntry>,
 }
 
 impl Default for AppSettings {
@@ -207,6 +230,18 @@ impl Default for AppSettings {
             flow_mood: "flow".to_string(),
             flow_tuner: crate::flow::FlowTuner::default(),
             onboarding_completed: true,
+            listenbrainz_username: String::new(),
+            lastfm_username: String::new(),
+            lastfm_api_key: String::new(),
+            spotify_sp_dc: String::new(),
+            ytm_cookies: String::new(),
+            slskd_url: "http://127.0.0.1:5030".to_string(),
+            slskd_api_key: String::new(),
+            kouzu_api_key: String::new(),
+            monochrome_base_url: "https://api.monochrome.tf".to_string(),
+            followed_artists: Vec::new(),
+            disabled_canvas_tracks: Vec::new(),
+            morneye_addons: Vec::new(),
         }
     }
 }

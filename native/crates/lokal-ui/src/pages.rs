@@ -4,6 +4,7 @@ use crate::widgets::{
     accent_color_for_index, artwork_box, bounds_tracker, mix_collage, pill_button, quality_badge,
     spectrum_bars,
 };
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
@@ -171,56 +172,150 @@ pub fn render_home(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<Lo
     }
 
     if app.home_tab == HomeTab::Discovery {
-        let mut providers = div().flex().flex_row().flex_wrap().gap(px(10.0));
-        for (idx, (name, desc)) in [
-            ("ListenBrainz", "Weekly exploration & community jams"),
-            ("Spotify", "Made For You, Discover Weekly & Liked playlists"),
-            ("Last.fm", "Top charts, similar artists & scrobbles"),
-            ("YouTube Music", "Home shelves, mixes & liked songs"),
-            ("Radio", "Live global stations & ICY metadata"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            providers = providers.child(
+        use lokal_core::discovery::DiscoveryProvider;
+        let mut prov_bar = div().flex().flex_row().items_center().gap(px(6.0)).flex_wrap();
+        for prov in DiscoveryProvider::ALL {
+            let active = app.discovery_provider == prov;
+            prov_bar = prov_bar.child(
+                pill_button(prov.label(), active, p)
+                    .id(("disc-prov-pill", prov as usize))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_discovery_provider(prov, cx);
+                    })),
+            );
+        }
+        prov_bar = prov_bar.child(
+            div()
+                .id("disc-refresh-btn")
+                .px(px(12.0))
+                .py(px(5.0))
+                .rounded(px(999.0))
+                .bg(p.accent)
+                .text_size(px(11.5))
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.accent_fg)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.refresh_discovery_feed(cx);
+                }))
+                .child(if app.discovery_loading { "Loading…" } else { "↻ Refresh Feed" }),
+        );
+        content = content
+            .child(section_label("DISCOVERY FEED (PERSISTENT CACHE)", p))
+            .child(prov_bar);
+
+        if let Some(ref feed) = app.discovery_feed {
+            if let Some(ref err) = feed.error {
+                content = content.child(
+                    div()
+                        .p(px(16.0))
+                        .rounded(px(12.0))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.orange)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(div().text_size(px(12.5)).text_color(p.text).child(err.clone()))
+                        .child(
+                            pill_button("Open Integrations", true, p)
+                                .id("disc-open-settings")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.settings_tab = crate::app::SettingsTab::Integrations;
+                                    this.navigate(NavPage::Settings, cx);
+                                })),
+                        ),
+                );
+            }
+            if !feed.mixes.is_empty() {
+                let mut shelf_row = div().flex().flex_row().flex_wrap().gap(px(12.0));
+                for (si, shelf) in feed.mixes.iter().enumerate() {
+                    shelf_row = shelf_row.child(
+                        div()
+                            .id(("disc-shelf", si))
+                            .w(px(210.0))
+                            .p(px(14.0))
+                            .rounded(px(14.0))
+                            .bg(p.surface)
+                            .border_1()
+                            .border_color(p.border)
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(div().text_size(px(13.5)).font_weight(FontWeight::BOLD).text_color(p.text).truncate().child(shelf.title.clone()))
+                            .child(div().text_size(px(11.0)).text_color(p.muted).child(shelf.subtitle.clone())),
+                    );
+                }
+                content = content.child(section_label("MIXES & SHELVES", p)).child(shelf_row);
+            }
+            if !feed.quick_picks.is_empty() {
+                let mut picks_col = div().flex().flex_col().gap(px(5.0));
+                for (pi, tr) in feed.quick_picks.iter().take(12).enumerate() {
+                    let q_search = format!("{} {}", tr.artist, tr.title);
+                    picks_col = picks_col.child(
+                        div()
+                            .id(("disc-pick", pi))
+                            .px(px(12.0))
+                            .py(px(7.0))
+                            .rounded(px(9.0))
+                            .bg(p.surface)
+                            .border_1()
+                            .border_color(p.border)
+                            .hover(move |s| s.bg(p.surface2))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.online_query = q_search.clone();
+                                this.navigate(NavPage::Online, cx);
+                            }))
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(tr.title.clone()))
+                            .child(div().text_size(px(11.5)).text_color(p.muted).child(tr.artist.clone())),
+                    );
+                }
+                content = content.child(section_label("QUICK PICKS", p)).child(picks_col);
+            }
+            if !feed.artists.is_empty() {
+                let mut a_row = div().flex().flex_row().flex_wrap().gap(px(8.0));
+                for (ai, art) in feed.artists.iter().take(12).enumerate() {
+                    let name = art.name.clone();
+                    a_row = a_row.child(
+                        div()
+                            .id(("disc-art", ai))
+                            .px(px(12.0))
+                            .py(px(7.0))
+                            .rounded(px(999.0))
+                            .bg(p.surface)
+                            .border_1()
+                            .border_color(p.border)
+                            .text_size(px(12.0))
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(p.surface2).border_color(p.accent))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.navigate_to_artist_name(&name, cx);
+                            }))
+                            .child(format!("{} · {}", art.name, art.subtitle)),
+                    );
+                }
+                content = content.child(section_label("TOP ARTISTS", p)).child(a_row);
+            }
+        } else {
+            content = content.child(
                 div()
-                    .id(("disc-prov", idx))
-                    .w(px(210.0))
-                    .p(px(14.0))
+                    .p(px(20.0))
                     .rounded(px(14.0))
                     .bg(p.surface)
                     .border_1()
                     .border_color(p.border)
-                    .hover(move |s| s.bg(p.surface2).border_color(p.accent))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if name == "Radio" {
-                            this.navigate(NavPage::Radio, cx);
-                        } else {
-                            this.navigate(NavPage::Online, cx);
-                        }
-                    }))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(p.text)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(p.muted)
-                            .child(desc),
-                    ),
+                    .text_size(px(13.0))
+                    .text_color(p.muted)
+                    .child("No cached feed for this provider yet. Click \"↻ Refresh Feed\" or configure credentials in Settings → Integrations."),
             );
         }
-        content = content
-            .child(section_label("DISCOVERY SOURCES", p))
-            .child(providers);
         if !app.library.mixes.is_empty() {
             content = content
                 .child(section_label("FRESH FROM YOUR LIBRARY", p))
@@ -826,13 +921,13 @@ pub fn render_track_list_page(
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(gpui::rgb(0xffffff))
                                 .truncate()
-                                .child(h.title),
+                                .child(h.title.clone()),
                         )
                         .child(
                             div()
                                 .text_size(px(13.0))
                                 .text_color(rgba(0xffffffcc))
-                                .child(h.subtitle),
+                                .child(h.subtitle.clone()),
                         )
                         .child(
                             div()
@@ -876,7 +971,69 @@ pub fn render_track_list_page(
                                             this.play_list(list, 0, cx);
                                         }))
                                         .child("⇄ Shuffle"),
-                                ),
+                                )
+                                .when(matches!(app.page, NavPage::ArtistDetail(_)), |d| {
+                                    let artist_name = h.title.clone();
+                                    let is_followed = app.settings.followed_artists.iter().any(|a| a.eq_ignore_ascii_case(&artist_name));
+                                    let a_follow = artist_name.clone();
+                                    let a_online = artist_name.clone();
+                                    d.child(
+                                        div()
+                                            .id("hero-follow-btn")
+                                            .px(px(14.0))
+                                            .py(px(8.0))
+                                            .rounded(px(999.0))
+                                            .bg(if is_followed { p.accent_dim } else { rgba(0xffffff1e) })
+                                            .border_1()
+                                            .border_color(if is_followed { p.accent } else { rgba(0xffffff2e) })
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if is_followed { p.accent } else { gpui::rgb(0xffffff) })
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_follow_artist(&a_follow, cx);
+                                            }))
+                                            .child(if is_followed { "✓ Following" } else { "+ Follow" }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("hero-artist-online-btn")
+                                            .px(px(14.0))
+                                            .py(px(8.0))
+                                            .rounded(px(999.0))
+                                            .bg(rgba(0xffffff1e))
+                                            .border_1()
+                                            .border_color(rgba(0xffffff2e))
+                                            .text_size(px(12.0))
+                                            .text_color(gpui::rgb(0xffffff))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.lookup_online_artist(a_online.clone(), cx);
+                                            }))
+                                            .child(if app.catalogue_loading { "Loading…" } else { "Online Discography" }),
+                                    )
+                                })
+                                .when(matches!(app.page, NavPage::AlbumDetail(_)), |d| {
+                                    let alb_title = h.title.clone();
+                                    let alb_artist = h.subtitle.split(" · ").next().unwrap_or("").to_string();
+                                    d.child(
+                                        div()
+                                            .id("hero-album-online-btn")
+                                            .px(px(14.0))
+                                            .py(px(8.0))
+                                            .rounded(px(999.0))
+                                            .bg(rgba(0xffffff1e))
+                                            .border_1()
+                                            .border_color(rgba(0xffffff2e))
+                                            .text_size(px(12.0))
+                                            .text_color(gpui::rgb(0xffffff))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.lookup_online_album(alb_title.clone(), alb_artist.clone(), cx);
+                                            }))
+                                            .child(if app.catalogue_loading { "Loading…" } else { "Online Info" }),
+                                    )
+                                }),
                         ),
                 ),
         );
@@ -1053,6 +1210,214 @@ pub fn render_track_list_page(
         return root.into_any_element();
     }
 
+    // Online Artist / Album catalogue enrichment panel
+    if let Some(ref page) = app.online_artist_page {
+        use crate::app::ArtistReleaseFilter;
+        let mut filter_bar = div().flex().flex_row().gap(px(6.0));
+        for (lbl, rf) in [
+            ("All", ArtistReleaseFilter::All),
+            ("Albums", ArtistReleaseFilter::Albums),
+            ("Singles / EPs", ArtistReleaseFilter::SinglesEps),
+        ] {
+            filter_bar = filter_bar.child(
+                pill_button(lbl, app.artist_release_filter == rf, p)
+                    .id(("art-rf", rf as usize))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.artist_release_filter = rf;
+                        cx.notify();
+                    })),
+            );
+        }
+        let mut rel_row = div().flex().flex_row().flex_wrap().gap(px(8.0));
+        for alb in page.albums.iter().filter(|a| match app.artist_release_filter {
+            ArtistReleaseFilter::All => true,
+            ArtistReleaseFilter::Albums => a.kind == "album",
+            ArtistReleaseFilter::SinglesEps => a.kind == "single" || a.kind == "ep",
+        }).take(10) {
+            rel_row = rel_row.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(9.0))
+                    .bg(p.surface2)
+                    .border_1()
+                    .border_color(p.border)
+                    .text_size(px(11.5))
+                    .text_color(p.text)
+                    .child(format!("{} ({})", alb.title, alb.year.map(|y| y.to_string()).unwrap_or_else(|| alb.kind.clone()))),
+            );
+        }
+        root = root.child(
+            div()
+                .p(px(14.0))
+                .rounded(px(12.0))
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.accent)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .when_some(page.biography.clone(), |d, bio| {
+                    d.child(div().text_size(px(12.0)).text_color(p.muted).child(bio))
+                })
+                .child(filter_bar)
+                .child(rel_row),
+        );
+    }
+    if let Some(ref alb) = app.online_album_page {
+        root = root.child(
+            div()
+                .p(px(14.0))
+                .rounded(px(12.0))
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.accent)
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.text)
+                        .child(format!(
+                            "Online Catalogue: {} — {} ({} tracks{})",
+                            alb.title,
+                            alb.artist,
+                            alb.tracks.len(),
+                            alb.genre.as_deref().map(|g| format!(" · {g}")).unwrap_or_default()
+                        )),
+                )
+                .when_some(alb.copyright.clone(), |d, c| {
+                    d.child(div().text_size(px(11.0)).text_color(p.muted).child(c))
+                }),
+        );
+    }
+
+    // Floating Multi-Select SelectionBar
+    if !app.selected_track_indices.is_empty() {
+        let sel_n = app.selected_track_indices.len();
+        let mut bar = div()
+            .px(px(14.0))
+            .py(px(8.0))
+            .rounded(px(12.0))
+            .bg(p.accent_dim)
+            .border_1()
+            .border_color(p.accent)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(p.accent)
+                    .child(format!("{sel_n} track(s) selected")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(pill_button("Play Next", false, p).id("sel-next").on_click(cx.listener(|this, _, _, cx| this.selection_queue_next(cx))))
+                    .child(pill_button("+ Queue", false, p).id("sel-queue").on_click(cx.listener(|this, _, _, cx| this.selection_queue_append(cx))))
+                    .child(pill_button("+ Playlist", false, p).id("sel-pl").on_click(cx.listener(|this, _, _, cx| {
+                        this.show_selection_playlist_picker = !this.show_selection_playlist_picker;
+                        cx.notify();
+                    })))
+                    .child(pill_button("Clear", false, p).id("sel-clear").on_click(cx.listener(|this, _, _, cx| {
+                        this.selected_track_indices.clear();
+                        this.show_selection_playlist_picker = false;
+                        cx.notify();
+                    }))),
+            );
+        if app.show_selection_playlist_picker && !app.playlists.is_empty() {
+            let mut pl_row = div().flex().flex_row().flex_wrap().gap(px(6.0));
+            for (pi, pl) in app.playlists.iter().enumerate() {
+                let pid = pl.id.clone();
+                pl_row = pl_row.child(
+                    pill_button(pl.name.clone(), false, p)
+                        .id(("sel-pl-pick", pi))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selection_add_to_playlist(&pid, cx);
+                        })),
+                );
+            }
+            bar = div().flex().flex_col().gap(px(6.0)).child(bar).child(pl_row);
+        }
+        root = root.child(bar);
+    }
+
+    // Library Folders Browser Toggle
+    if show_folder_bar {
+        root = root.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(pill_button("Tracks View", !app.library_folders_mode, p).id("lib-view-tracks").on_click(cx.listener(|this, _, _, cx| {
+                    this.library_folders_mode = false;
+                    cx.notify();
+                })))
+                .child(pill_button("Folders Browser", app.library_folders_mode, p).id("lib-view-folders").on_click(cx.listener(|this, _, _, cx| {
+                    this.library_folders_mode = true;
+                    cx.notify();
+                })))
+                .when(app.library_folders_mode && !app.library_folder_prefix.is_empty(), |d| {
+                    d.child(pill_button("↑ All Folders", false, p).id("lib-folder-up").on_click(cx.listener(|this, _, _, cx| {
+                        this.library_folder_prefix.clear();
+                        cx.notify();
+                    })))
+                }),
+        );
+        if app.library_folders_mode {
+            let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+            for t in &app.library.tracks {
+                let parent = std::path::Path::new(&t.file_path)
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Unknown".into());
+                *counts.entry(parent).or_insert(0) += 1;
+            }
+            let mut fcol = div().id("lib-folders-scroll").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(6.0));
+            for (fi, (folder, n)) in counts.into_iter().enumerate() {
+                let f_sel = folder.clone();
+                fcol = fcol.child(
+                    div()
+                        .id(("lib-folder-row", fi))
+                        .px(px(14.0))
+                        .py(px(9.0))
+                        .rounded(px(10.0))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.border)
+                        .hover(move |s| s.bg(p.surface2).border_color(p.accent))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.library_folder_prefix = f_sel.clone();
+                            this.library_folders_mode = false;
+                            this.search_query = std::path::Path::new(&f_sel)
+                                .file_name()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            this.recompute_filtered_tracks();
+                            cx.notify();
+                        }))
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .child(div().text_size(px(12.5)).text_color(p.text).truncate().child(format!("📁 {folder}")))
+                        .child(div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(format!("{n} track(s)"))),
+                );
+            }
+            root = root.child(fcol);
+            return root.into_any_element();
+        }
+    }
+
     // Track count + PLAY ALL + Playlist Export/Delete bar
     let active_pl_id = match &app.page {
         NavPage::Playlist(id) => Some(id.clone()),
@@ -1199,6 +1564,7 @@ pub fn render_track_list_page(
                 continue;
             };
             let is_current = current_idx == Some(track_idx);
+            let is_selected = app_ref.selected_track_indices.contains(&track_idx);
             let track_id = track.id.clone();
             let title = track.title.clone();
             let artist = track.artist.clone();
@@ -1223,8 +1589,8 @@ pub fn render_track_list_page(
                 .w_full()
                 .px(px(10.0))
                 .rounded(px(9.0))
-                .bg(if is_current { p.accent_dim } else { rgba(0x00000000) })
-                .hover(move |s| s.bg(if is_current { p.accent_dim } else { p.surface2 }))
+                .bg(if is_current || is_selected { p.accent_dim } else { rgba(0x00000000) })
+                .hover(move |s| s.bg(if is_current || is_selected { p.accent_dim } else { p.surface2 }))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Right, move |ev: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
@@ -1233,10 +1599,16 @@ pub fn render_track_list_page(
                         this.open_context_menu(track_idx, Some(row_pos), pos, cx);
                     });
                 })
-                .on_click(move |_, _, cx| {
+                .on_click(move |ev: &gpui::ClickEvent, _, cx| {
+                    let mods = ev.modifiers();
                     ent_play.update(cx, |this, cx| {
-                        let list = this.filtered_tracks.clone();
-                        this.play_list(list, row_pos, cx);
+                        this.handle_track_row_click(
+                            row_pos,
+                            track_idx,
+                            mods.control || mods.platform,
+                            mods.shift,
+                            cx,
+                        );
                     });
                 })
                 .flex()

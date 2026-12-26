@@ -1,4 +1,4 @@
-use crate::app::{LokalApp, TextInputTarget, VisualizerStyle};
+use crate::app::{ExtendedOnlineTab, LokalApp, TextInputTarget, VisualizerStyle};
 use crate::theme::{ThemePalette, rgb_with_alpha};
 use crate::widgets::{artwork_box, pill_button};
 use gpui::prelude::FluentBuilder;
@@ -40,16 +40,33 @@ pub fn render_online(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<
     };
 
     let mut source_pills = div().flex().flex_row().gap(px(6.0)).flex_wrap();
-    for src in OnlineSource::ALL {
-        let active = app.online_source == src;
+    for (lbl, tab) in [
+        ("YouTube / SoundCloud / Addons", ExtendedOnlineTab::Standard),
+        ("Soulseek (slskd)", ExtendedOnlineTab::Soulseek),
+        ("Kouzu (Lossless FLAC)", ExtendedOnlineTab::Kouzu),
+        ("Monochrome", ExtendedOnlineTab::Monochrome),
+    ] {
         source_pills = source_pills.child(
-            pill_button(src.label(), active, p)
-                .id(("onl-src", src as usize))
+            pill_button(lbl, app.ext_online_tab == tab, p)
+                .id(("ext-onl-tab", tab as usize))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.online_source = src;
+                    this.ext_online_tab = tab;
                     cx.notify();
                 })),
         );
+    }
+    if app.ext_online_tab == ExtendedOnlineTab::Standard {
+        for src in OnlineSource::ALL {
+            let active = app.online_source == src;
+            source_pills = source_pills.child(
+                pill_button(src.label(), active, p)
+                    .id(("onl-src", src as usize))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.online_source = src;
+                        cx.notify();
+                    })),
+            );
+        }
     }
 
     let mut fmt_pills = div().flex().flex_row().gap(px(5.0)).flex_wrap();
@@ -66,8 +83,113 @@ pub fn render_online(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<
         );
     }
 
-    // Online search results list
+    // Online search results list (switches cleanly across Standard / Soulseek / Kouzu / Monochrome)
     let mut results_col = div().flex().flex_col().gap(px(8.0));
+    if app.ext_online_tab == ExtendedOnlineTab::Soulseek {
+        results_col = results_col.child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .child(
+                    pill_button(
+                        if app.ext_online_loading { "Searching slskd…" } else { "Search Soulseek (slskd)" },
+                        true,
+                        p,
+                    )
+                    .id("slskd-run-search")
+                    .on_click(cx.listener(|this, _, _, cx| this.run_soulseek_search(cx))),
+                )
+                .child(
+                    pill_button("Test Connection", false, p)
+                        .id("slskd-test-btn")
+                        .on_click(cx.listener(|this, _, _, cx| this.test_soulseek_connection(cx))),
+                ),
+        );
+        for (idx, sf) in app.soulseek_results.iter().enumerate() {
+            let sf_clone = sf.clone();
+            results_col = results_col.child(
+                div()
+                    .id(("slskd-res", idx))
+                    .px(px(14.0))
+                    .py(px(9.0))
+                    .rounded(px(11.0))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).truncate().child(sf.display_name.clone()))
+                            .child(div().text_size(px(11.0)).text_color(p.muted).child(format!("{} · {} · {:.1} MB", sf.username, sf.quality_label, sf.size_bytes as f64 / (1024.0 * 1024.0)))),
+                    )
+                    .child(
+                        div()
+                            .id(("slskd-dl", idx))
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .rounded(px(8.0))
+                            .bg(p.accent)
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.accent_fg)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| this.enqueue_soulseek_file(sf_clone.clone(), cx)))
+                            .child("↓ Download"),
+                    ),
+            );
+        }
+    } else if app.ext_online_tab == ExtendedOnlineTab::Monochrome {
+        results_col = results_col.child(
+            pill_button(
+                if app.ext_online_loading { "Searching Monochrome…" } else { "Search Monochrome" },
+                true,
+                p,
+            )
+            .id("mono-run-search")
+            .on_click(cx.listener(|this, _, _, cx| this.run_monochrome_search(cx))),
+        );
+        for (_idx, mt) in app.monochrome_results.iter().enumerate() {
+            results_col = results_col.child(
+                div()
+                    .px(px(14.0))
+                    .py(px(9.0))
+                    .rounded(px(11.0))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(format!("{} — {}", mt.title, mt.artist)))
+                    .child(div().text_size(px(11.0)).text_color(p.muted).child(mt.quality.clone())),
+            );
+        }
+    } else if app.ext_online_tab == ExtendedOnlineTab::Kouzu {
+        results_col = results_col.child(
+            div()
+                .p(px(14.0))
+                .rounded(px(12.0))
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.border)
+                .text_size(px(12.5))
+                .text_color(p.muted)
+                .child(if app.settings.kouzu_api_key.trim().is_empty() {
+                    "Configure your Kouzu API Key in Settings → Integrations to resolve lossless FLAC streams by YouTube video ID."
+                } else {
+                    "Kouzu API Key configured — ready to resolve lossless FLAC streams for 11-character YouTube video IDs."
+                }),
+        );
+    } else {
     for (idx, tr) in app.online_results.iter().enumerate() {
         let tr_stream = tr.clone();
         let tr_dl = tr.clone();
@@ -171,6 +293,7 @@ pub fn render_online(app: &mut LokalApp, _window: &mut Window, cx: &mut Context<
                         ),
                 ),
         );
+    }
     }
 
     // Download Queue list (with Retry & Remove per job)

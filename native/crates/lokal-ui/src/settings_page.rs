@@ -1064,7 +1064,23 @@ fn render_settings_library(
         let found = prog.fetched.load(Ordering::Relaxed);
         format!("Indexing Lyrics {done}/{tot} ({found} found)…")
     } else {
-        "♪ Batch Index Missing Lyrics".to_string()
+        "♪ 1. Scan Missing Lyrics".to_string()
+    };
+    let canvas_label = if let Some(ref prog) = app.batch_canvas_progress {
+        let done = prog.checked.load(Ordering::Relaxed);
+        let tot = prog.total.load(Ordering::Relaxed);
+        let found = prog.found.load(Ordering::Relaxed);
+        format!("Scanning Canvases {done}/{tot} ({found} found)…")
+    } else {
+        "◈ 2. Scan Spotify Canvases".to_string()
+    };
+    let video_label = if let Some(ref prog) = app.batch_video_progress {
+        let done = prog.checked.load(Ordering::Relaxed);
+        let tot = prog.total.load(Ordering::Relaxed);
+        let found = prog.found.load(Ordering::Relaxed);
+        format!("Scanning Videos {done}/{tot} ({found} found)…")
+    } else {
+        "▸ 3. Scan Music Videos".to_string()
     };
 
     let mut tools_body = div()
@@ -1108,6 +1124,38 @@ fn render_settings_library(
                         .hover(move |s| s.bg(p.surface3))
                         .on_click(cx.listener(|this, _, _, cx| this.start_batch_lyrics_index(cx)))
                         .child(batch_label),
+                )
+                .child(
+                    div()
+                        .id("set-batch-canvas")
+                        .px(px(14.0))
+                        .py(px(8.0))
+                        .rounded(px(9.0))
+                        .bg(p.surface2)
+                        .border_1()
+                        .border_color(p.border)
+                        .text_size(px(12.0))
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(p.surface3))
+                        .on_click(cx.listener(|this, _, _, cx| this.start_batch_canvas_scan(cx)))
+                        .child(canvas_label),
+                )
+                .child(
+                    div()
+                        .id("set-batch-video")
+                        .px(px(14.0))
+                        .py(px(8.0))
+                        .rounded(px(9.0))
+                        .bg(p.surface2)
+                        .border_1()
+                        .border_color(p.border)
+                        .text_size(px(12.0))
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(p.surface3))
+                        .on_click(cx.listener(|this, _, _, cx| this.start_batch_video_scan(cx)))
+                        .child(video_label),
                 ),
         );
 
@@ -1630,12 +1678,112 @@ fn render_settings_addons(
         )
         .child(installed_col);
 
-    settings_card(
-        "ECLIPSE / LOKAL PROTOCOL ADDONS",
-        "Add compatible online source manifests (/manifest.json, /search, /stream) to search and stream from the Online page.",
-        content.into_any_element(),
-        p,
-    )
+    let mut morneye_list = div().flex().flex_col().gap(px(6.0));
+    if app.settings.morneye_addons.is_empty() {
+        morneye_list = morneye_list.child(
+            div()
+                .text_size(px(12.0))
+                .text_color(p.muted)
+                .child("No Morneye .sflx addons installed yet."),
+        );
+    } else {
+        for (mi, m) in app.settings.morneye_addons.iter().enumerate() {
+            morneye_list = morneye_list.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(9.0))
+                    .bg(p.surface2)
+                    .border_1()
+                    .border_color(p.border)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(format!("{} (v{})", m.name, m.version)))
+                            .child(div().text_size(px(10.5)).text_color(p.muted).child(m.script_path.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(8.0))
+                            .child(
+                                pill_button(if m.enabled { "ON" } else { "OFF" }, m.enabled, p)
+                                    .id(("morneye-tog", mi))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(item) = this.settings.morneye_addons.get_mut(mi) {
+                                            item.enabled = !item.enabled;
+                                            this.save_settings();
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(("morneye-rm", mi))
+                                    .text_size(px(11.5))
+                                    .text_color(p.red)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if mi < this.settings.morneye_addons.len() {
+                                            this.settings.morneye_addons.remove(mi);
+                                            this.save_settings();
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child("Remove"),
+                            ),
+                    ),
+            );
+        }
+    }
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .child(settings_card(
+            "ECLIPSE / LOKAL PROTOCOL ADDONS",
+            "Add compatible online source manifests (/manifest.json, /search, /stream) to search and stream from the Online page.",
+            content.into_any_element(),
+            p,
+        ))
+        .child(settings_card(
+            "MORNEYE QUICKJS (.SFLX) ADDONS",
+            "Sandboxed QuickJS runtime with AES/Blowfish host crypto support matching Electron.",
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .child(
+                            div()
+                                .id("pick-morneye-btn")
+                                .px(px(14.0))
+                                .py(px(8.0))
+                                .rounded(px(9.0))
+                                .bg(p.accent)
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.accent_fg)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| this.pick_morneye_addon(cx)))
+                                .child("+ Install .sflx / .json Addon"),
+                        ),
+                )
+                .child(morneye_list)
+                .into_any_element(),
+            p,
+        ))
+        .into_any_element()
 }
 
 fn render_settings_integrations(
@@ -1858,12 +2006,50 @@ fn render_settings_integrations(
                 ),
         );
 
-    settings_card(
-        "OPT-IN INTEGRATIONS & EXTERNAL TOOLS",
-        "Online scrobbling and Discord Rich Presence are strictly opt-in and never transmit data unless enabled.",
-        content.into_any_element(),
+    let accounts_card = settings_card(
+        "DISCOVERY ACCOUNTS & EXTENDED SOURCES (OPT-IN)",
+        "Stored locally in lokal.db only. Click any field, paste/type, then press Enter to save.",
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(cred_input_row("ListenBrainz User", &app.settings.listenbrainz_username, false, TextInputTarget::ListenBrainzUser, app.input_target, p, cx))
+            .child(cred_input_row("Last.fm Username", &app.settings.lastfm_username, false, TextInputTarget::LastFmUser, app.input_target, p, cx))
+            .child(cred_input_row("Last.fm API Key", &app.settings.lastfm_api_key, true, TextInputTarget::LastFmKey, app.input_target, p, cx))
+            .child(cred_input_row("Spotify sp_dc", &app.settings.spotify_sp_dc, true, TextInputTarget::SpotifyCookie, app.input_target, p, cx))
+            .child(cred_input_row("YouTube Cookies", &app.settings.ytm_cookies, true, TextInputTarget::YtmCookies, app.input_target, p, cx))
+            .child(cred_input_row("slskd URL", &app.settings.slskd_url, false, TextInputTarget::SlskdUrl, app.input_target, p, cx))
+            .child(cred_input_row("slskd API Key", &app.settings.slskd_api_key, true, TextInputTarget::SlskdKey, app.input_target, p, cx))
+            .child(cred_input_row("Kouzu API Key", &app.settings.kouzu_api_key, true, TextInputTarget::KouzuKey, app.input_target, p, cx))
+            .child(cred_input_row("Monochrome URL", &app.settings.monochrome_base_url, false, TextInputTarget::MonochromeUrl, app.input_target, p, cx))
+            .child(
+                div()
+                    .pt(px(4.0))
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(
+                        pill_button("Test Soulseek (slskd)", false, p)
+                            .id("set-test-slskd")
+                            .on_click(cx.listener(|this, _, _, cx| this.test_soulseek_connection(cx))),
+                    ),
+            )
+            .into_any_element(),
         p,
-    )
+    );
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .child(settings_card(
+            "OPT-IN INTEGRATIONS & EXTERNAL TOOLS",
+            "Online scrobbling and Discord Rich Presence are strictly opt-in and never transmit data unless enabled.",
+            content.into_any_element(),
+            p,
+        ))
+        .child(accounts_card)
+        .into_any_element()
 }
 
 fn render_settings_data_about(
@@ -2006,6 +2192,102 @@ fn render_settings_data_about(
         );
     }
 
+    let mut backups_col = div().flex().flex_col().gap(px(6.0));
+    if app.db_backups.is_empty() {
+        backups_col = backups_col.child(
+            div().text_size(px(12.0)).text_color(p.muted).child("No database snapshots created yet."),
+        );
+    } else {
+        for (bi, (bp, size)) in app.db_backups.iter().take(6).enumerate() {
+            let fname = bp.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let mb = *size as f64 / (1024.0 * 1024.0);
+            let confirming = app.confirm_restore_backup.as_deref() == Some(bp.as_path());
+            let bp_clone = bp.clone();
+            backups_col = backups_col.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(7.0))
+                    .rounded(px(9.0))
+                    .bg(p.surface2)
+                    .border_1()
+                    .border_color(p.border)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(px(12.0)).text_color(p.text).child(format!("{fname}  ({mb:.2} MiB)")))
+                    .child(
+                        div()
+                            .id(("restore-bk", bi))
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(7.0))
+                            .bg(if confirming { p.red } else { p.surface3 })
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(if confirming { gpui::rgb(0xffffff) } else { p.text })
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if confirming {
+                                    this.restore_db_backup(bp_clone.clone(), cx);
+                                } else {
+                                    this.confirm_restore_backup = Some(bp_clone.clone());
+                                    cx.notify();
+                                }
+                            }))
+                            .child(if confirming { "Confirm Restore?" } else { "Restore" }),
+                    ),
+            );
+        }
+    }
+
+    let backup_card = settings_card(
+        "SQLITE DATABASE SNAPSHOTS & RESTORE",
+        "Create timestamped backups of lokal.db inside <data_dir>/backups/ and restore safely.",
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("set-create-backup")
+                            .px(px(14.0))
+                            .py(px(8.0))
+                            .rounded(px(9.0))
+                            .bg(p.accent)
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.accent_fg)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.create_db_backup_now(cx)))
+                            .child("+ Create Backup Now"),
+                    )
+                    .child(
+                        div()
+                            .id("set-prune-backups")
+                            .px(px(14.0))
+                            .py(px(8.0))
+                            .rounded(px(9.0))
+                            .bg(p.surface2)
+                            .border_1()
+                            .border_color(p.border)
+                            .text_size(px(12.0))
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.prune_db_backups(cx)))
+                            .child("Prune (Keep Latest 3)"),
+                    ),
+            )
+            .child(backups_col)
+            .into_any_element(),
+        p,
+    );
+
     div()
         .flex()
         .flex_col()
@@ -2016,12 +2298,78 @@ fn render_settings_data_about(
             data_body.into_any_element(),
             p,
         ))
+        .child(backup_card)
         .child(settings_card(
             "KEYBOARD SHORTCUTS",
             "Works globally whenever a text field is not focused.",
             shortcuts_col.into_any_element(),
             p,
         ))
+        .into_any_element()
+}
+
+fn cred_input_row(
+    label: &'static str,
+    value: &str,
+    secret: bool,
+    target: TextInputTarget,
+    active_target: TextInputTarget,
+    p: ThemePalette,
+    cx: &mut Context<LokalApp>,
+) -> AnyElement {
+    let focused = active_target == target;
+    let display = if focused {
+        format!("{value}|")
+    } else if value.is_empty() {
+        "Click to set…".to_string()
+    } else if secret {
+        format!("Saved ({} chars)", value.len())
+    } else {
+        value.to_string()
+    };
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .child(
+            div()
+                .w(px(140.0))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text)
+                .child(label),
+        )
+        .child(
+            div()
+                .id(("cred-row", target as usize))
+                .flex_1()
+                .h(px(32.0))
+                .px(px(10.0))
+                .rounded(px(8.0))
+                .bg(p.surface2)
+                .border_1()
+                .border_color(if focused { p.accent } else { p.border })
+                .flex()
+                .items_center()
+                .cursor_text()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.input_target = target;
+                        this.text_selected_all = false;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(if value.is_empty() && !focused { p.muted } else { p.text })
+                        .truncate()
+                        .child(display),
+                ),
+        )
         .into_any_element()
 }
 

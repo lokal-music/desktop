@@ -403,7 +403,15 @@ fn render_top_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                .child(crate::widgets::cd_brand_mark(24.0, p.accent))
+                .child(if crate::app::EMBEDDED_LOGO_IS_REAL {
+                    gpui::img(app.logo_image.clone())
+                        .w(px(22.0))
+                        .h(px(22.0))
+                        .rounded(px(6.0))
+                        .into_any_element()
+                } else {
+                    crate::widgets::cd_brand_mark(24.0, p.accent)
+                })
                 .child(
                     div()
                         .text_size(px(12.5))
@@ -608,6 +616,11 @@ fn render_top_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.start_flow_session(cx);
                         }))
+                        .flex_row()
+                        .gap(px(5.0))
+                        .when(app.flow_active || app.settings.automix_enabled, |d| {
+                            d.child(crate::widgets::mixing_mark(app.anim_clock, p.accent))
+                        })
                         .child("∞ Flow"),
                 ),
         )
@@ -1327,7 +1340,11 @@ fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
         );
     }
 
+    let pl_filter_q = app.playlist_filter_query.trim().to_ascii_lowercase();
     for (idx, pl) in app.playlists.iter().enumerate() {
+        if !pl_filter_q.is_empty() && !pl.name.to_ascii_lowercase().contains(&pl_filter_q) {
+            continue;
+        }
         let active = app.page == NavPage::Playlist(pl.id.clone());
         let pl_id = pl.id.clone();
         let name = pl.name.clone();
@@ -1438,6 +1455,40 @@ fn render_sidebar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>) -
                                 ),
                         ),
                 )
+                .child({
+                    let pf_focused = app.input_target == TextInputTarget::PlaylistFilter;
+                    let pf_txt = if app.playlist_filter_query.is_empty() {
+                        if pf_focused { "Filter playlists…|".into() } else { "Filter playlists…".into() }
+                    } else if pf_focused {
+                        format!("{}|", app.playlist_filter_query)
+                    } else {
+                        app.playlist_filter_query.clone()
+                    };
+                    div()
+                        .id("sidebar-pl-filter")
+                        .mx(px(4.0))
+                        .h(px(26.0))
+                        .px(px(9.0))
+                        .rounded(px(7.0))
+                        .bg(p.surface2)
+                        .border_1()
+                        .border_color(if pf_focused { p.accent } else { p.border })
+                        .flex()
+                        .items_center()
+                        .text_size(px(11.0))
+                        .text_color(if app.playlist_filter_query.is_empty() { p.muted2 } else { p.text })
+                        .cursor_text()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.input_target = TextInputTarget::PlaylistFilter;
+                                this.text_selected_all = false;
+                                cx.notify();
+                            }),
+                        )
+                        .child(pf_txt)
+                })
                 .child(pl_col)
         })
         .into_any_element()
@@ -2893,6 +2944,40 @@ fn render_player_bar(app: &LokalApp, p: ThemePalette, cx: &mut Context<LokalApp>
                 )
                 .child(
                     div()
+                        .id("bar-canvas-btn")
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(999.0))
+                        .bg(if app.active_canvas_url.is_some() { p.accent_dim } else { rgba(0x00000000) })
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(if app.active_canvas_url.is_some() { p.accent } else { p.muted2 })
+                        .hover(move |s| s.text_color(p.accent))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_canvas_for_current_track(cx);
+                        }))
+                        .child(if app.active_canvas_url.is_some() { "◈" } else { "◇" }),
+                )
+                .child(
+                    div()
+                        .id("bar-mv-btn")
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(999.0))
+                        .bg(if app.active_music_video.is_some() { p.accent_dim } else { rgba(0x00000000) })
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(if app.active_music_video.is_some() { p.accent } else { p.muted })
+                        .hover(move |s| s.text_color(p.accent))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.find_official_music_video(cx);
+                        }))
+                        .child("MV"),
+                )
+                .child(
+                    div()
                         .id("bar-eq-btn")
                         .text_size(px(13.0))
                         .text_color(if app.eq_enabled || app.page == NavPage::EngineEq {
@@ -3084,49 +3169,122 @@ fn render_fullscreen(
             .flex_col()
             .child(crate::lyrics_view::render_apple_lyrics(app, p, true, cx))
             .into_any_element(),
-        FullscreenMode::Player | FullscreenMode::None => div()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(22.0))
-            .child(artwork_box(art.as_deref(), 360.0, 22.0, app.current_dominant, p))
-            .child(
+        FullscreenMode::Player | FullscreenMode::None => {
+            if app.fs_split_lyrics {
                 div()
+                    .flex_1()
+                    .w_full()
+                    .max_w(px(1180.0))
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(36.0))
+                    .child(
+                        div()
+                            .w(px(380.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(18.0))
+                            .child(artwork_box(art.as_deref(), 320.0, 22.0, app.current_dominant, p))
+                            .when(app.settings.fullscreen_track_details, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .font_family(crate::theme::FONT_DISPLAY)
+                                                .text_size(px(24.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(0xffffff))
+                                                .child(title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(14.5))
+                                                .text_color(rgba(0xffffffbb))
+                                                .child(artist.clone()),
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(crate::lyrics_view::render_apple_lyrics(app, p, true, cx)),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(28.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0xffffff))
-                            .child(title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(16.0))
-                            .text_color(rgba(0xffffffbb))
-                            .child(artist.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(rgba(0xffffff77))
-                            .child(album.clone()),
-                    ),
-            )
-            .child(spectrum_bars(&app.snapshot.spectrum, p.accent, 6.0, 44.0, 3.0))
-            .into_any_element(),
+                    .justify_center()
+                    .gap(px(22.0))
+                    .child(artwork_box(art.as_deref(), 360.0, 22.0, app.current_dominant, p))
+                    .when(app.settings.fullscreen_track_details, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .font_family(crate::theme::FONT_DISPLAY)
+                                        .text_size(px(28.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(0xffffff))
+                                        .child(title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(16.0))
+                                        .text_color(rgba(0xffffffbb))
+                                        .child(artist.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(rgba(0xffffff77))
+                                        .child(album.clone()),
+                                ),
+                        )
+                    })
+                    .child(spectrum_bars(&app.snapshot.spectrum, p.accent, 6.0, 44.0, 3.0))
+                    .into_any_element()
+            }
+        }
     };
+
+    let chrome_visible = app.fullscreen_chrome_visible();
+    let max_vol = app.settings.max_volume();
+    let vol_ratio = if app.snapshot.muted { 0.0 } else { (app.snapshot.volume / max_vol).clamp(0.0, 1.0) };
 
     div()
         .id("lokal-fullscreen")
+        .relative()
         .track_focus(&app.focus_handle)
-        .on_key_down(cx.listener(LokalApp::handle_key_down))
+        .on_key_down(cx.listener(|this, ev, w, cx| {
+            this.touch_fullscreen_activity();
+            this.handle_key_down(ev, w, cx);
+        }))
         .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            let was_hidden = !this.fullscreen_chrome_visible();
+            this.touch_fullscreen_activity();
+            if was_hidden {
+                cx.notify();
+            }
             if let Some(is_fs) = this.dragging_seek {
                 if ev.pressed_button == Some(MouseButton::Left) {
                     this.seek_from_click(is_fs, ev.position.x, cx);
@@ -3150,177 +3308,286 @@ fn render_fullscreen(
         .flex_col()
         .items_center()
         .justify_between()
-        // Top Bar
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .id("fs-exit-btn")
-                                .px(px(14.0))
-                                .py(px(7.0))
-                                .rounded(px(999.0))
-                                .bg(rgba(0xffffff1a))
-                                .border_1()
-                                .border_color(rgba(0xffffff28))
-                                .text_size(px(12.0))
-                                .text_color(rgb(0xffffff))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.fullscreen = FullscreenMode::None;
-                                    cx.notify();
-                                }))
-                                .child("✕ Close (Esc)"),
-                        )
-                        .child(fs_mode_pill(
-                            "◎ Player",
-                            mode == FullscreenMode::Player,
-                            FullscreenMode::Player,
-                            p,
-                            cx,
-                        ))
-                        .child(fs_mode_pill(
-                            "♪ Lyrics",
-                            mode == FullscreenMode::Lyrics,
-                            FullscreenMode::Lyrics,
-                            p,
-                            cx,
-                        ))
-                        .child(fs_mode_pill(
-                            "◈ Visualizer",
-                            mode == FullscreenMode::Visualizer,
-                            FullscreenMode::Visualizer,
-                            p,
-                            cx,
-                        )),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(rgba(0xffffffaa))
-                        .child(format!("{title} — {artist}")),
-                ),
-        )
-        .child(center_stage)
-        // Bottom Transport in Fullscreen
-        .child(
-            div()
-                .w_full()
-                .max_w(px(620.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(12.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(rgba(0xffffffaa))
-                                .child(format_duration(pos)),
-                        )
-                        .child(
-                            div()
-                                .id("fs-seek-bar")
-                                .relative()
-                                .flex_1()
-                                .h(px(18.0))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                                        this.dragging_seek = Some(true);
-                                        this.seek_from_click(true, ev.position.x, cx);
-                                    }),
-                                )
-                                .child(
+        // Top Bar (auto-hides after 3000ms idle)
+        .when(chrome_visible, |root| {
+            root.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("fs-exit-btn")
+                                    .px(px(14.0))
+                                    .py(px(7.0))
+                                    .rounded(px(999.0))
+                                    .bg(rgba(0xffffff1a))
+                                    .border_1()
+                                    .border_color(rgba(0xffffff28))
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(0xffffff))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.fullscreen = FullscreenMode::None;
+                                        cx.notify();
+                                    }))
+                                    .child("✕ Close (Esc)"),
+                            )
+                            .child(fs_mode_pill(
+                                "◎ Player",
+                                mode == FullscreenMode::Player && !app.fs_split_lyrics,
+                                FullscreenMode::Player,
+                                p,
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .id("fs-split-btn")
+                                    .px(px(13.0))
+                                    .py(px(7.0))
+                                    .rounded(px(999.0))
+                                    .bg(if mode == FullscreenMode::Player && app.fs_split_lyrics { p.accent } else { rgba(0xffffff1a) })
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if mode == FullscreenMode::Player && app.fs_split_lyrics { p.accent_fg } else { rgb(0xffffff) })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.fullscreen = FullscreenMode::Player;
+                                        this.fs_split_lyrics = !this.fs_split_lyrics;
+                                        cx.notify();
+                                    }))
+                                    .child("⧉ Split"),
+                            )
+                            .child(fs_mode_pill(
+                                "♪ Lyrics",
+                                mode == FullscreenMode::Lyrics,
+                                FullscreenMode::Lyrics,
+                                p,
+                                cx,
+                            ))
+                            .child(fs_mode_pill(
+                                "◈ Visualizer",
+                                mode == FullscreenMode::Visualizer,
+                                FullscreenMode::Visualizer,
+                                p,
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .id("fs-mv-btn")
+                                    .px(px(11.0))
+                                    .py(px(7.0))
+                                    .rounded(px(999.0))
+                                    .bg(if app.active_music_video.is_some() { p.accent_dim } else { rgba(0xffffff1a) })
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if app.active_music_video.is_some() { p.accent } else { rgb(0xffffff) })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.find_official_music_video(cx);
+                                    }))
+                                    .child(if app.active_music_video.is_some() { "▸ Open Video" } else { "▸ Video" }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .when(app.active_canvas_url.is_some(), |d| {
+                                d.child(
                                     div()
-                                        .w_full()
-                                        .h(px(5.0))
-                                        .rounded_full()
-                                        .bg(rgba(0xffffff2c))
-                                        .overflow_hidden()
-                                        .child(
-                                            div()
-                                                .h_full()
-                                                .w(gpui::relative(progress))
-                                                .rounded_full()
-                                                .bg(p.accent),
-                                        ),
+                                        .px(px(9.0))
+                                        .py(px(3.0))
+                                        .rounded(px(999.0))
+                                        .bg(p.accent_dim)
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(p.accent)
+                                        .child("◈ Canvas Cached"),
                                 )
-                                .child(bounds_tracker(app.fs_seek_bounds.clone())),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(rgba(0xffffffaa))
-                                .child(if is_live {
-                                    "LIVE".into()
-                                } else {
-                                    format_duration(dur)
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(24.0))
-                        .child(
-                            div()
-                                .id("fs-prev")
-                                .text_size(px(22.0))
-                                .text_color(rgb(0xffffff))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| this.play_previous(cx)))
-                                .child("⏮"),
-                        )
-                        .child(
-                            div()
-                                .id("fs-play")
-                                .w(px(54.0))
-                                .h(px(54.0))
-                                .rounded_full()
-                                .bg(p.accent)
-                                .text_color(p.accent_fg)
-                                .text_size(px(20.0))
-                                .font_weight(FontWeight::BOLD)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_play_pause(cx)))
-                                .child(if is_playing { "❚❚" } else { "▶" }),
-                        )
-                        .child(
-                            div()
-                                .id("fs-next")
-                                .text_size(px(22.0))
-                                .text_color(rgb(0xffffff))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| this.play_next(true, cx)))
-                                .child("⏭"),
-                        ),
-                ),
-        )
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgba(0xffffffaa))
+                                    .child(format!("{title} — {artist}")),
+                            ),
+                    ),
+            )
+        })
+        // Vertical glassy VolumePill (right edge, auto-hides with chrome)
+        .when(chrome_visible, |root| {
+            root.child(
+                div()
+                    .id("fs-volume-pill")
+                    .absolute()
+                    .right(px(28.0))
+                    .top(px(220.0))
+                    .w(px(36.0))
+                    .h(px(150.0))
+                    .py(px(10.0))
+                    .rounded(px(999.0))
+                    .bg(rgba(0x00000055))
+                    .border_1()
+                    .border_color(rgba(0xffffff22))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_between()
+                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                        let dy: f32 = ev.delta.pixel_delta(px(20.0)).y.into();
+                        if dy.abs() > 0.1 {
+                            this.adjust_volume_delta(if dy > 0.0 { 0.05 } else { -0.05 }, cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .w(px(6.0))
+                            .h(px(96.0))
+                            .rounded_full()
+                            .bg(rgba(0xffffff28))
+                            .flex()
+                            .flex_col()
+                            .justify_end()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(gpui::relative(vol_ratio))
+                                    .rounded_full()
+                                    .bg(p.accent),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgba(0xffffffbb))
+                            .child(format!("{}", (app.snapshot.volume * 100.0).round() as u32)),
+                    ),
+            )
+        })
+        .child(center_stage)
+        // Bottom Transport in Fullscreen (auto-hides after 3000ms idle)
+        .when(chrome_visible, |root| {
+            root.child(
+                div()
+                    .w_full()
+                    .max_w(px(620.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgba(0xffffffaa))
+                                    .child(format_duration(pos)),
+                            )
+                            .child(
+                                div()
+                                    .id("fs-seek-bar")
+                                    .relative()
+                                    .flex_1()
+                                    .h(px(18.0))
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                            this.dragging_seek = Some(true);
+                                            this.seek_from_click(true, ev.position.x, cx);
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .h(px(5.0))
+                                            .rounded_full()
+                                            .bg(rgba(0xffffff2c))
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .h_full()
+                                                    .w(gpui::relative(progress))
+                                                    .rounded_full()
+                                                    .bg(p.accent),
+                                            ),
+                                    )
+                                    .child(bounds_tracker(app.fs_seek_bounds.clone())),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgba(0xffffffaa))
+                                    .child(if is_live {
+                                        "LIVE".into()
+                                    } else {
+                                        format_duration(dur)
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(24.0))
+                            .child(
+                                div()
+                                    .id("fs-prev")
+                                    .text_size(px(22.0))
+                                    .text_color(rgb(0xffffff))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| this.play_previous(cx)))
+                                    .child("⏮"),
+                            )
+                            .child(
+                                div()
+                                    .id("fs-play")
+                                    .w(px(54.0))
+                                    .h(px(54.0))
+                                    .rounded_full()
+                                    .bg(p.accent)
+                                    .text_color(p.accent_fg)
+                                    .text_size(px(20.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_play_pause(cx)))
+                                    .child(if is_playing { "❚❚" } else { "▶" }),
+                            )
+                            .child(
+                                div()
+                                    .id("fs-next")
+                                    .text_size(px(22.0))
+                                    .text_color(rgb(0xffffff))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| this.play_next(true, cx)))
+                                    .child("⏭"),
+                            ),
+                    ),
+            )
+        })
         .into_any_element()
 }
 
