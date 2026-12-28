@@ -1,42 +1,83 @@
-//! True iTunes 7 3D Perspective Cover Flow (1:1 Electron `CoverFlow.jsx`).
+//! True GPU Zero-Upload 120Hz VSYNC 3D Perspective Cover Flow (1:1 Electron `CoverFlow.jsx`).
 //!
-//! Renders angled side sleeves using exact perspective-correct inverse homography
-//! (`flow_projected_corners` from `lokal_core::cover_flow`) into cached BGRA
-//! `gpui::RenderImage` textures, floating directly on the page background with
-//! zero box/border clutter.
+//! Architecture:
+//! - Background worker threads decode each cover ONCE into a crisp `320×320` BGRA `RenderImage`.
+//! - ZERO CPU pixel warping. ZERO per-frame texture uploads. ZERO quantized angle steps.
+//! - Uses GPUI's native `window.paint_image(strip_bounds, virtual_img_bounds, ...)` sub-tile
+//!   projection inside a single `gpui::canvas`, mapping exact perspective-correct `u(alpha)`
+//!   coordinates directly on the GPU for every fractional angle.
+//! - Drives animation via `window.request_animation_frame()` at native monitor VSYNC (60/120/144Hz),
+//!   NOT `background_executor().timer(16ms)` (which rounds to ~31ms / 32 FPS on Windows).
 
 use crate::app::LokalApp;
 use crate::theme::ThemePalette;
-use crate::widgets::{accent_color_for_index, artwork_box, bounds_tracker, cached_file_exists};
+use crate::widgets::{accent_color_for_index, bounds_tracker, cached_file_exists};
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, RenderImage, StatefulInteractiveElement, Styled, div, img, px,
-    rgba,
+    AnyElement, Bounds, Context, Corners, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, RenderImage, Rgba, Size,
+    StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, px, rgba,
 };
 use image::{Frame, RgbaImage};
 use lokal_core::cover_flow::{
-    clamp_pos, flow_projected_corners, flow_responsive_spread, flow_visible_range,
+    VelocitySample, clamp_pos, flow_index_at, flow_pixels_per_cover, flow_projected_corners,
+    flow_responsive_spread, flow_visible_range, flow_wheel_ease, flow_wheel_target,
 };
 use lokal_core::model::RgbColor;
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
-const SRC_DIM: u32 = 240;
-const MAX_SRC_CACHE: usize = 128;
-const MAX_WARP_CACHE: usize = 180;
+const COVER_TEX_DIM: u32 = 640;
+const MAX_TEX_CACHE: usize = 64;
 
-#[derive(Hash, PartialEq, Eq, Clone)]
-struct WarpKey {
-    art_key: String,
-    dist_q: i32,
-    size_q: i32,
-    spread_q: i32,
+struct CoverTextureCache {
+    textures: HashMap<String, Arc<RenderImage>>,
+    order: Vec<String>,
+    in_flight: HashSet<String>,
+    pending_drops: Vec<Arc<RenderImage>>,
 }
 
-static SRC_ART_CACHE: OnceLock<Mutex<HashMap<String, Arc<RgbaImage>>>> = OnceLock::new();
-static WARP_IMG_CACHE: OnceLock<Mutex<HashMap<WarpKey, (Arc<RenderImage>, f32, f32, f32, f32)>>> =
-    OnceLock::new();
+static TEX_CACHE: OnceLock<Mutex<CoverTextureCache>> = OnceLock::new();
+static READY_REV: AtomicU64 = AtomicU64::new(0);
+static QA_PERF_ENABLED: OnceLock<bool> = OnceLock::new();
+
+fn qa_perf_enabled() -> bool {
+    *QA_PERF_ENABLED.get_or_init(|| std::env::var("LOKAL_QA_PERF").ok().as_deref() == Some("1"))
+}
+
+fn cache() -> &'static Mutex<CoverTextureCache> {
+    TEX_CACHE.get_or_init(|| {
+        Mutex::new(CoverTextureCache {
+            textures: HashMap::with_capacity(MAX_TEX_CACHE),
+            order: Vec::with_capacity(MAX_TEX_CACHE),
+            in_flight: HashSet::new(),
+            pending_drops: Vec::new(),
+        })
+    })
+}
+
+pub fn ready_revision() -> u64 {
+    READY_REV.load(Ordering::Acquire)
+}
+
+fn drain_dropped_images(window: &mut Window) {
+    let drops = {
+        let mut guard = cache().lock();
+        std::mem::take(&mut guard.pending_drops)
+    };
+    for img in drops {
+        let _ = window.drop_image(img);
+    }
+}
+
+fn art_cache_key(art_path: Option<&str>, tint: RgbColor) -> String {
+    match art_path {
+        Some(p) if !p.is_empty() && cached_file_exists(p) => p.to_string(),
+        _ => format!("__vinyl_{:02x}{:02x}{:02x}", tint.r, tint.g, tint.b),
+    }
+}
 
 fn procedural_vinyl_rgba(tint: RgbColor, size: u32) -> RgbaImage {
     let mut img = RgbaImage::new(size, size);
@@ -49,10 +90,7 @@ fn procedural_vinyl_rgba(tint: RgbColor, size: u32) -> RgbaImage {
             let mut r = (tint.r as f32 * (0.55 - mix * 0.35) + 18.0).clamp(0.0, 255.0);
             let mut g = (tint.g as f32 * (0.55 - mix * 0.35) + 18.0).clamp(0.0, 255.0);
             let mut b = (tint.b as f32 * (0.55 - mix * 0.35) + 22.0).clamp(0.0, 255.0);
-
-            let dx = x as f32 - half;
-            let dy = y as f32 - half;
-            let d = (dx * dx + dy * dy).sqrt() / half;
+            let d = (x as f32 - half).hypot(y as f32 - half) / half;
             if (d - 0.44).abs() < 0.015 {
                 r = (r + 58.0).min(255.0);
                 g = (g + 58.0).min(255.0);
@@ -72,223 +110,153 @@ fn procedural_vinyl_rgba(tint: RgbColor, size: u32) -> RgbaImage {
     img
 }
 
-fn load_source_rgba(art_path: Option<&str>, tint: RgbColor) -> (String, Arc<RgbaImage>) {
-    let key = match art_path {
-        Some(path) if !path.is_empty() && cached_file_exists(path) => path.to_string(),
-        _ => format!("__vinyl_{:02x}{:02x}{:02x}", tint.r, tint.g, tint.b),
-    };
-    let cache = SRC_ART_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(64)));
-    if let Some(hit) = cache.lock().get(&key).cloned() {
-        return (key, hit);
+fn rgba_to_bgra(src: &RgbaImage) -> RgbaImage {
+    let mut out = RgbaImage::new(src.width(), src.height());
+    let s = src.as_raw();
+    let d = out.as_mut();
+    for i in (0..s.len()).step_by(4) {
+        d[i] = s[i + 2];
+        d[i + 1] = s[i + 1];
+        d[i + 2] = s[i];
+        d[i + 3] = s[i + 3];
     }
-
-    let rgba = if let Some(path) = art_path.filter(|p| !p.is_empty() && cached_file_exists(p)) {
-        image::open(path)
-            .map(|decoded| {
-                let thumb = decoded.resize_to_fill(
-                    SRC_DIM,
-                    SRC_DIM,
-                    image::imageops::FilterType::Triangle,
-                );
-                thumb.to_rgba8()
-            })
-            .unwrap_or_else(|_| procedural_vinyl_rgba(tint, SRC_DIM))
-    } else {
-        procedural_vinyl_rgba(tint, SRC_DIM)
-    };
-    let arc = Arc::new(rgba);
-    let mut guard = cache.lock();
-    if guard.len() >= MAX_SRC_CACHE {
-        guard.clear();
-    }
-    guard.insert(key.clone(), Arc::clone(&arc));
-    (key, arc)
+    out
 }
 
-/// Exact perspective-correct inverse trapezoid warp for a Y-axis-rotated square cover.
-/// Returns `(bgra_image, min_x, min_y, width, height)` in center-relative pixel coordinates.
-fn warp_cover_quad(
-    src: &RgbaImage,
-    dist: f32,
-    cover_size: f32,
-    spread: f32,
-) -> Option<(RgbaImage, f32, f32, f32, f32)> {
-    let quad = flow_projected_corners(dist, cover_size, false, spread);
-    let (tl, tr, bl, br) = if quad.top_left.x <= quad.top_right.x {
-        (quad.top_left, quad.top_right, quad.bottom_left, quad.bottom_right)
-    } else {
-        (quad.top_right, quad.top_left, quad.bottom_right, quad.bottom_left)
-    };
-
-    let x_l = tl.x;
-    let x_r = tr.x;
-    let span_x = x_r - x_l;
-    if span_x < 4.0 {
-        return None;
+fn ensure_textures_baking(items: Vec<(String, Option<String>, Option<String>, RgbColor)>) {
+    let mut todo = Vec::new();
+    {
+        let mut guard = cache().lock();
+        for (key, path, audio_path, tint) in items {
+            if !guard.textures.contains_key(&key) && guard.in_flight.insert(key.clone()) {
+                todo.push((key, path, audio_path, tint));
+            }
+        }
+    }
+    if todo.is_empty() {
+        return;
     }
 
-    let min_x = x_l.floor() - 1.0;
-    let max_x = x_r.ceil() + 1.0;
-    let min_y = tl.y.min(tr.y).floor() - 1.0;
-    let max_y = bl.y.max(br.y).ceil() + 1.0;
-    let out_w = (max_x - min_x).ceil().clamp(4.0, 640.0) as u32;
-    let out_h = (max_y - min_y).ceil().clamp(4.0, 640.0) as u32;
+    let workers = todo.len().min(4);
+    let chunk_size = (todo.len() + workers - 1) / workers;
+    for chunk in todo.chunks(chunk_size) {
+        let batch = chunk.to_vec();
+        std::thread::spawn(move || {
+            for (key, path, audio_path, tint) in batch {
+                let bgra = lokal_core::artwork::load_best_artwork_image(
+                    path.as_deref(),
+                    audio_path.as_deref(),
+                    COVER_TEX_DIM,
+                )
+                .and_then(|img| {
+                    lokal_core::artwork::resize_square_bgra_simd(&img, COVER_TEX_DIM).ok()
+                })
+                .unwrap_or_else(|| rgba_to_bgra(&procedural_vinyl_rgba(tint, 320)));
+                let tex = Arc::new(RenderImage::new(vec![Frame::new(bgra)]));
 
-    let s_l = tl.scale.max(0.05);
-    let s_r = tr.scale.max(0.05);
-    let sw = (src.width() - 1) as f32;
-    let sh = (src.height() - 1) as f32;
-    let src_raw = src.as_raw();
-    let src_w = src.width() as usize;
-
-    let abs_d = dist.abs();
-    let base_dim = (abs_d.min(1.0) * 0.16 + (abs_d - 1.0).max(0.0) * 0.08).clamp(0.0, 0.50);
-    let fade_alpha = (5.0 - abs_d).clamp(0.0, 1.0);
-    let radius = (4.0 * ((tl.scale + tr.scale) * 0.5)).clamp(1.5, 6.0);
-
-    let mut out = RgbaImage::new(out_w, out_h);
-    let dst = out.as_mut();
-
-    for dx in 0..out_w {
-        let wx = min_x + dx as f32 + 0.5;
-        let edge_x = ((wx - x_l + 0.75) / 1.5).clamp(0.0, 1.0)
-            * ((x_r - wx + 0.75) / 1.5).clamp(0.0, 1.0);
-        if edge_x <= 0.0 {
-            continue;
-        }
-        let alpha = ((wx - x_l) / span_x).clamp(0.0, 1.0);
-        let y_top = tl.y + (tr.y - tl.y) * alpha;
-        let y_bot = bl.y + (br.y - bl.y) * alpha;
-        let span_y = (y_bot - y_top).max(1.0);
-
-        let denom = (1.0 - alpha) * s_l + alpha * s_r;
-        let u = if denom > 1e-4 {
-            ((alpha * s_r) / denom).clamp(0.0, 1.0)
-        } else {
-            alpha
-        };
-
-        // Subtle directional shading: darken the receding inner edge for tactile 3D depth.
-        let recede_t = if dist < 0.0 { u } else { 1.0 - u };
-        let shade = (1.0 - base_dim - recede_t * abs_d.min(1.0) * 0.24).clamp(0.32, 1.0);
-
-        let sx = u * sw;
-        let sx0 = sx.floor() as usize;
-        let sx1 = (sx0 + 1).min(src_w - 1);
-        let fx = sx - sx0 as f32;
-        let one_fx = 1.0 - fx;
-
-        let px_left = u * cover_size;
-        let px_right = (1.0 - u) * cover_size;
-        let near_edge_x = px_left.min(px_right);
-
-        for dy in 0..out_h {
-            let wy = min_y + dy as f32 + 0.5;
-            let edge_y = ((wy - y_top + 0.75) / 1.5).clamp(0.0, 1.0)
-                * ((y_bot - wy + 0.75) / 1.5).clamp(0.0, 1.0);
-            if edge_y <= 0.0 {
-                continue;
+                let mut guard = cache().lock();
+                guard.in_flight.remove(&key);
+                guard.order.retain(|k| k != &key);
+                guard.order.push(key.clone());
+                if let Some(old) = guard.textures.insert(key, tex) {
+                    guard.pending_drops.push(old);
+                }
+                while guard.order.len() > MAX_TEX_CACHE {
+                    let evict = guard.order.remove(0);
+                    if let Some(old) = guard.textures.remove(&evict) {
+                        guard.pending_drops.push(old);
+                    }
+                }
+                READY_REV.fetch_add(1, Ordering::Release);
             }
-            let v = ((wy - y_top) / span_y).clamp(0.0, 1.0);
+        });
+    }
+}
 
-            // Soft corner rounding in texture space
-            let py_top = v * cover_size;
-            let py_bot = (1.0 - v) * cover_size;
-            let near_edge_y = py_top.min(py_bot);
-            let mut corner_aa = 1.0f32;
-            if near_edge_x < radius && near_edge_y < radius {
-                let cdx = radius - near_edge_x;
-                let cdy = radius - near_edge_y;
-                let dist_c = (cdx * cdx + cdy * cdy).sqrt();
-                corner_aa = (radius + 0.75 - dist_c).clamp(0.0, 1.0);
-                if corner_aa <= 0.0 {
-                    continue;
+/// Advances Cover Flow motion at full vsync frame cadence using real elapsed `Instant`.
+/// Returns `true` if another vsync animation frame should be requested.
+fn advance_cover_flow(app: &mut LokalApp) -> bool {
+    // Auto-snap wheel target cleanly to nearest album after 180ms idle
+    if let Some(last_w) = app.cover_flow_wheel_last_at {
+        if last_w.elapsed() >= Duration::from_millis(180) {
+            app.cover_flow_wheel_last_at = None;
+            let n = app.cover_flow_picks.len();
+            if n > 0 {
+                let base = app.cover_flow_target.unwrap_or(app.cover_flow_pos);
+                app.cover_flow_target = Some(base.round().clamp(0.0, (n - 1) as f32));
+                if app.cover_flow_last_tick.is_none() {
+                    app.cover_flow_last_tick = Some(Instant::now());
                 }
             }
-
-            let sy = v * sh;
-            let sy0 = sy.floor() as usize;
-            let sy1 = (sy0 + 1).min(src.height() as usize - 1);
-            let fy = sy - sy0 as f32;
-            let one_fy = 1.0 - fy;
-
-            let i00 = (sy0 * src_w + sx0) * 4;
-            let i10 = (sy0 * src_w + sx1) * 4;
-            let i01 = (sy1 * src_w + sx0) * 4;
-            let i11 = (sy1 * src_w + sx1) * 4;
-
-            let w00 = one_fx * one_fy;
-            let w10 = fx * one_fy;
-            let w01 = one_fx * fy;
-            let w11 = fx * fy;
-
-            let r = (src_raw[i00] as f32 * w00
-                + src_raw[i10] as f32 * w10
-                + src_raw[i01] as f32 * w01
-                + src_raw[i11] as f32 * w11)
-                * shade;
-            let g = (src_raw[i00 + 1] as f32 * w00
-                + src_raw[i10 + 1] as f32 * w10
-                + src_raw[i01 + 1] as f32 * w01
-                + src_raw[i11 + 1] as f32 * w11)
-                * shade;
-            let b = (src_raw[i00 + 2] as f32 * w00
-                + src_raw[i10 + 2] as f32 * w10
-                + src_raw[i01 + 2] as f32 * w01
-                + src_raw[i11 + 2] as f32 * w11)
-                * shade;
-            let a = (edge_x * edge_y * corner_aa * fade_alpha * 255.0).clamp(0.0, 255.0);
-
-            // GPUI RenderImage expects BGRA byte order!
-            let off = ((dy * out_w + dx) * 4) as usize;
-            dst[off] = b.clamp(0.0, 255.0) as u8;
-            dst[off + 1] = g.clamp(0.0, 255.0) as u8;
-            dst[off + 2] = r.clamp(0.0, 255.0) as u8;
-            dst[off + 3] = a as u8;
         }
     }
 
-    Some((out, min_x, min_y, out_w as f32, out_h as f32))
+    let now = Instant::now();
+    let mut animating = app.cover_flow_drag_last_x.is_some() || app.cover_flow_wheel_last_at.is_some();
+
+    if let Some(target) = app.cover_flow_target {
+        let dt_ms = app
+            .cover_flow_last_tick
+            .map(|t| now.duration_since(t).as_secs_f32() * 1000.0)
+            .unwrap_or(16.67)
+            .clamp(0.5, 48.0);
+        app.cover_flow_last_tick = Some(now);
+        let diff = target - app.cover_flow_pos;
+        if diff.abs() < 0.004 {
+            app.cover_flow_pos = target;
+            app.cover_flow_target = None;
+            app.cover_flow_last_tick = None;
+        } else {
+            app.cover_flow_pos = flow_wheel_ease(app.cover_flow_pos, target, dt_ms);
+            animating = true;
+        }
+    } else if !animating {
+        app.cover_flow_last_tick = None;
+    }
+
+    if qa_perf_enabled() {
+        if animating {
+            if let Some(prev) = app.cover_flow_perf_prev_frame {
+                let fdt = now.duration_since(prev).as_secs_f32() * 1000.0;
+                if fdt > 0.2 && fdt < 250.0 {
+                    tracing::info!(target: "qa_perf", "cover_flow_frame_dt_ms={fdt:.2}");
+                }
+            }
+            app.cover_flow_perf_prev_frame = Some(now);
+        } else {
+            app.cover_flow_perf_prev_frame = None;
+        }
+    }
+
+    animating
 }
 
-fn get_warped_render_image(
-    art_path: Option<&str>,
-    tint: RgbColor,
+struct DrawCover {
     dist: f32,
-    cover_size: f32,
-    spread: f32,
-) -> Option<(Arc<RenderImage>, f32, f32, f32, f32)> {
-    let (art_key, src) = load_source_rgba(art_path, tint);
-    let key = WarpKey {
-        art_key,
-        dist_q: (dist * 24.0).round() as i32,
-        size_q: (cover_size * 0.5).round() as i32,
-        spread_q: (spread * 10.0).round() as i32,
-    };
-    let cache = WARP_IMG_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(128)));
-    if let Some(hit) = cache.lock().get(&key).cloned() {
-        return Some(hit);
+    tex: Option<Arc<RenderImage>>,
+    fallback_tint: RgbColor,
+}
+
+#[inline]
+fn bg_with_alpha(bg: Rgba, a: f32) -> Hsla {
+    Rgba {
+        r: bg.r,
+        g: bg.g,
+        b: bg.b,
+        a: a.clamp(0.0, 1.0),
     }
-    let q_dist = key.dist_q as f32 / 24.0;
-    let q_size = (key.size_q as f32 * 2.0).max(120.0);
-    let q_spread = key.spread_q as f32 / 10.0;
-    let (bgra, min_x, min_y, w, h) = warp_cover_quad(&src, q_dist, q_size, q_spread)?;
-    let render_img = Arc::new(RenderImage::new(vec![Frame::new(bgra)]));
-    let entry = (render_img, min_x, min_y, w, h);
-    let mut guard = cache.lock();
-    if guard.len() >= MAX_WARP_CACHE {
-        guard.clear();
-    }
-    guard.insert(key, entry.clone());
-    Some(entry)
+    .into()
 }
 
 pub fn render_cover_flow(
     app: &mut LokalApp,
+    window: &mut Window,
     p: ThemePalette,
     cx: &mut Context<LokalApp>,
 ) -> AnyElement {
-    if app.cover_flow_picks.len() <= 1 && app.library.tracks.len() > 1 {
+    drain_dropped_images(window);
+
+    if app.cover_flow_picks.is_empty() && !app.library.tracks.is_empty() {
         app.refresh_cover_flow_picks();
     }
     let picks = app.cover_flow_picks.clone();
@@ -296,6 +264,7 @@ pub fn render_cover_flow(
         return div().into_any_element();
     }
 
+    let is_animating = advance_cover_flow(app);
     let count = picks.len();
     let pos = clamp_pos(app.cover_flow_pos, count);
     let active_idx = (pos.round() as usize).min(count - 1);
@@ -303,13 +272,33 @@ pub fn render_cover_flow(
         .cover_flow_bounds
         .get()
         .map(|b| f32::from(b.size.width).max(520.0))
-        .unwrap_or(1040.0);
-    let cover_size: f32 = (stage_width * 0.28).clamp(220.0, 296.0);
-    let stage_height: f32 = cover_size + 52.0;
-    let spread = flow_responsive_spread(stage_width, cover_size, count, app.settings.performance_mode);
+        .unwrap_or(1080.0);
+    // Match Electron `CoverFlow.jsx`: MAX_SIZE = 320, width * 0.52, height = size * 1.36
+    let cover_size: f32 = (stage_width * 0.30).clamp(220.0, 320.0);
+    let stage_height: f32 = cover_size * 1.36;
+    let reduced = app.settings.performance_mode;
+    let spread = flow_responsive_spread(stage_width, cover_size, count, reduced);
     let visible = flow_visible_range(active_idx, count);
+    let pixels_per_cover = flow_pixels_per_cover(cover_size, reduced);
 
-    // Depth-sort back-to-front so center cover paints cleanly on top.
+    // Schedule async one-shot texture decode for any missing pick
+    let mut bake_list = Vec::with_capacity(picks.len());
+    for &tidx in &picks {
+        if let Some(track) = app.library.tracks.get(tidx) {
+            let tint = accent_color_for_index(tidx);
+            let key = art_cache_key(track.artwork_path.as_deref(), tint);
+            bake_list.push((
+                key,
+                track.artwork_path.clone(),
+                Some(track.file_path.clone()),
+                tint,
+            ));
+        }
+    }
+    let tex_snapshot: HashMap<String, Arc<RenderImage>> = cache().lock().textures.clone();
+    ensure_textures_baking(bake_list);
+
+    // Depth-sort visible covers back-to-front so center cover paints cleanly on top
     let mut order: Vec<usize> = visible.collect();
     order.sort_by(|&a, &b| {
         let da = (a as f32 - pos).abs();
@@ -317,10 +306,178 @@ pub fn render_cover_flow(
         db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    let center_x = stage_width * 0.5;
-    let center_y = stage_height * 0.48;
+    let mut draw_list = Vec::with_capacity(order.len());
+    for idx in order {
+        let dist = idx as f32 - pos;
+        if dist.abs() >= 4.95 {
+            continue;
+        }
+        let tidx = picks[idx];
+        let tint = accent_color_for_index(tidx);
+        let tex = app.library.tracks.get(tidx).and_then(|tr| {
+            let key = art_cache_key(tr.artwork_path.as_deref(), tint);
+            tex_snapshot.get(&key).cloned()
+        });
+        draw_list.push(DrawCover {
+            dist,
+            tex,
+            fallback_tint: tint,
+        });
+    }
 
-    let mut stage = div()
+    let bg_color = p.bg;
+    let surface2 = p.surface2;
+    let paint_canvas = canvas(
+        |_, _, _| (),
+        move |stage_bounds: Bounds<Pixels>, (), window: &mut Window, _| {
+            let perf_t0 = qa_perf_enabled().then(Instant::now);
+
+            let stage_ox = f32::from(stage_bounds.origin.x);
+            let stage_oy = f32::from(stage_bounds.origin.y);
+            let sw = f32::from(stage_bounds.size.width).max(1.0);
+            let sh_stage = f32::from(stage_bounds.size.height).max(1.0);
+            let center_x = sw * 0.5;
+            let center_y = sh_stage * 0.50;
+
+            for item in &draw_list {
+                let dist = item.dist;
+                let abs_d = dist.abs();
+                let fade_alpha = (5.0 - abs_d).clamp(0.0, 1.0);
+
+                if abs_d < 0.015 {
+                    let left = stage_ox + center_x - cover_size * 0.5;
+                    let top = stage_oy + center_y - cover_size * 0.5;
+                    let shadow = Bounds {
+                        origin: point(px(left + 3.0), px(top + 14.0)),
+                        size: Size {
+                            width: px(cover_size - 6.0),
+                            height: px(cover_size - 2.0),
+                        },
+                    };
+                    window.paint_quad(fill(shadow, rgba(0x0000007a)).corner_radii(Corners::all(px(8.0))));
+
+                    let bounds = Bounds {
+                        origin: point(px(left), px(top)),
+                        size: Size {
+                            width: px(cover_size),
+                            height: px(cover_size),
+                        },
+                    };
+                    if let Some(ref tex) = item.tex {
+                        let _ = window.paint_image(
+                            bounds,
+                            bounds,
+                            Corners::all(px(6.0)),
+                            tex.clone(),
+                            0,
+                            false,
+                        );
+                    } else {
+                        let fb: Hsla = Rgba {
+                            r: item.fallback_tint.r as f32 / 255.0,
+                            g: item.fallback_tint.g as f32 / 255.0,
+                            b: item.fallback_tint.b as f32 / 255.0,
+                            a: 0.35,
+                        }
+                        .into();
+                        window.paint_quad(fill(bounds, fb).corner_radii(Corners::all(px(6.0))));
+                    }
+                    continue;
+                }
+
+                // Pure GPU perspective-correct vertical strips (ZERO CPU pixel work, ZERO upload!)
+                let quad = flow_projected_corners(dist, cover_size, reduced, spread);
+                let (tl, tr, bl, br) = if quad.top_left.x <= quad.top_right.x {
+                    (quad.top_left, quad.top_right, quad.bottom_left, quad.bottom_right)
+                } else {
+                    (quad.top_right, quad.top_left, quad.bottom_right, quad.bottom_left)
+                };
+                let x_l = tl.x;
+                let span_x = tr.x - x_l;
+                if span_x < 2.0 {
+                    continue;
+                }
+                let s_l = tl.scale.max(0.05);
+                let s_r = tr.scale.max(0.05);
+                let strips: usize = ((span_x * 0.9).ceil() as usize).clamp(40, 112);
+                let base_dim = abs_d.min(1.0) * 0.14;
+
+                for s in 0..strips {
+                    let a0 = s as f32 / strips as f32;
+                    let a1 = (s + 1) as f32 / strips as f32;
+                    let am = (a0 + a1) * 0.5;
+
+                    let sx0 = x_l + span_x * a0;
+                    let sx1 = x_l + span_x * a1 + if s + 1 < strips { 0.45 } else { 0.0 };
+                    let strip_w = (sx1 - sx0).max(0.8);
+
+                    let d0 = (1.0 - a0) * s_l + a0 * s_r;
+                    let d1 = (1.0 - a1) * s_l + a1 * s_r;
+                    let u0 = if d0 > 1e-4 { ((a0 * s_r) / d0).clamp(0.0, 1.0) } else { a0 };
+                    let u1 = if d1 > 1e-4 { ((a1 * s_r) / d1).clamp(0.0, 1.0) } else { a1 };
+                    let du = (u1 - u0).max(1e-4);
+
+                    let y_top = tl.y + (tr.y - tl.y) * am;
+                    let y_bot = bl.y + (br.y - bl.y) * am;
+                    let strip_h = (y_bot - y_top).max(1.0);
+
+                    let full_w = strip_w / du;
+                    let full_x = sx0 - u0 * full_w;
+
+                    let strip_bounds = Bounds {
+                        origin: point(px(stage_ox + center_x + sx0), px(stage_oy + center_y + y_top)),
+                        size: Size {
+                            width: px(strip_w),
+                            height: px(strip_h),
+                        },
+                    };
+                    let img_bounds = Bounds {
+                        origin: point(px(stage_ox + center_x + full_x), px(stage_oy + center_y + y_top)),
+                        size: Size {
+                            width: px(full_w),
+                            height: px(strip_h),
+                        },
+                    };
+
+                    if let Some(ref tex) = item.tex {
+                        let _ = window.paint_image(
+                            strip_bounds,
+                            img_bounds,
+                            Corners::default(),
+                            tex.clone(),
+                            0,
+                            false,
+                        );
+                    } else {
+                        window.paint_quad(fill(strip_bounds, surface2));
+                    }
+
+                    // Smooth directional shading on receding edge + distance fade into background
+                    let um = (u0 + u1) * 0.5;
+                    let recede_t = if dist < 0.0 { um } else { 1.0 - um };
+                    let dim_a = (base_dim + recede_t * abs_d.min(1.0) * 0.28).clamp(0.0, 0.55);
+                    if dim_a > 0.01 {
+                        window.paint_quad(fill(strip_bounds, rgba(((dim_a * 255.0) as u32) & 0xff)));
+                    }
+                    if fade_alpha < 0.99 {
+                        window.paint_quad(fill(strip_bounds, bg_with_alpha(bg_color, 1.0 - fade_alpha)));
+                    }
+                }
+            }
+
+            if is_animating {
+                window.request_animation_frame();
+            }
+
+            if let Some(t0) = perf_t0 {
+                tracing::info!(target: "qa_perf", "cover_flow_paint_us={}", t0.elapsed().as_micros());
+            }
+        },
+    )
+    .size_full();
+
+    let stage_w_hit = stage_width;
+    let stage = div()
         .id("cover-flow-stage")
         .relative()
         .w_full()
@@ -328,183 +485,121 @@ pub fn render_cover_flow(
         .overflow_hidden()
         .cursor_grab()
         .child(bounds_tracker(app.cover_flow_bounds.clone()))
+        .child(paint_canvas)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                this.cover_flow_drag_last_x = Some(f32::from(ev.position.x));
+                let x = f32::from(ev.position.x);
+                let t_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs_f64() * 1000.0)
+                    .unwrap_or(0.0);
+                this.cover_flow_drag_last_x = Some(x);
                 this.cover_flow_drag_total = 0.0;
+                this.cover_flow_drag_samples.clear();
+                this.cover_flow_drag_samples.push(VelocitySample { t_ms, x });
                 this.cover_flow_target = None;
-                this.cover_flow_last_tick = Some(std::time::Instant::now());
+                this.cover_flow_wheel_last_at = None;
+                this.cover_flow_last_tick = Some(Instant::now());
             }),
         )
-        .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-            if let Some(last_x) = this.cover_flow_drag_last_x {
-                if ev.pressed_button == Some(MouseButton::Left) {
-                    let cur_x = f32::from(ev.position.x);
-                    let dx = cur_x - last_x;
-                    this.cover_flow_drag_last_x = Some(cur_x);
-                    this.cover_flow_drag_total += dx.abs();
-                    let n = this.cover_flow_picks.len();
-                    this.cover_flow_pos = lokal_core::cover_flow::flow_drag(
-                        this.cover_flow_pos,
-                        dx,
-                        180.0,
-                        n,
-                    );
-                    this.cover_flow_velocity = (-dx / 180.0) * 18.0;
-                    cx.notify();
-                } else {
-                    this.cover_flow_drag_last_x = None;
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                let ox = this
+                    .cover_flow_bounds
+                    .get()
+                    .map(|b| f32::from(b.origin.x))
+                    .unwrap_or(0.0);
+                let rel_x = f32::from(ev.position.x) - ox;
+                let n = this.cover_flow_picks.len();
+                if n == 0 {
+                    return;
                 }
+                let hit = flow_index_at(
+                    rel_x,
+                    stage_w_hit,
+                    cover_size,
+                    this.cover_flow_pos,
+                    n,
+                    reduced,
+                    spread,
+                );
+                let tidx = this.cover_flow_picks[hit];
+                this.context_menu = Some(crate::app::TrackContextMenu {
+                    track_idx: tidx,
+                    row_pos: None,
+                    x: f32::from(ev.position.x),
+                    y: f32::from(ev.position.y),
+                    confirm_delete: false,
+                });
+                cx.notify();
+            }),
+        )
+        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+            if this.cover_flow_drag_total > 6.0 {
+                this.cover_flow_drag_total = 0.0;
+                return;
             }
-        }))
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                if this.cover_flow_drag_last_x.take().is_some() {
-                    let n = this.cover_flow_picks.len();
-                    if n > 0 {
-                        let plan = lokal_core::cover_flow::flow_coast_plan(
-                            this.cover_flow_pos,
-                            this.cover_flow_velocity,
-                            n,
-                        );
-                        this.cover_flow_target = Some(plan.target as f32);
-                        this.cover_flow_velocity = 0.0;
-                        cx.notify();
-                    }
-                }
-            }),
-        )
-        .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+            let ox = this
+                .cover_flow_bounds
+                .get()
+                .map(|b| f32::from(b.origin.x))
+                .unwrap_or(0.0);
+            let rel_x = f32::from(ev.position().x) - ox;
             let n = this.cover_flow_picks.len();
             if n == 0 {
                 return;
             }
-            let delta = ev.delta.pixel_delta(px(1.0));
+            let hit = flow_index_at(
+                rel_x,
+                stage_w_hit,
+                cover_size,
+                this.cover_flow_pos,
+                n,
+                reduced,
+                spread,
+            );
+            let active = (this.cover_flow_pos.round() as usize).min(n - 1);
+            if hit == active {
+                let list = this.cover_flow_picks.clone();
+                this.play_list(list, hit, cx);
+            } else {
+                this.cover_flow_target = Some(hit as f32);
+                this.cover_flow_wheel_last_at = None;
+                this.cover_flow_last_tick = Some(Instant::now());
+                this.cover_flow_flipped = false;
+                cx.notify();
+            }
+        }))
+        .on_scroll(cx.listener(move |this, ev: &gpui::ScrollEvent, _, cx| {
+            // Stop propagation so wheeling Cover Flow NEVER scrolls the Home page vertically!
+            cx.stop_propagation();
+            let n = this.cover_flow_picks.len();
+            if n == 0 {
+                return;
+            }
+            let delta = ev.delta.pixel_delta(px(34.0));
             let dx = f32::from(delta.x);
             let dy = f32::from(delta.y);
             let dominant = if dx.abs() > dy.abs() { dx } else { dy };
-            let next = lokal_core::cover_flow::flow_wheel_target(
+            let next = flow_wheel_target(
                 this.cover_flow_pos,
                 this.cover_flow_target,
-                dominant * 0.65,
-                110.0,
+                -dominant,
+                pixels_per_cover,
                 n,
             );
             this.cover_flow_target = Some(next);
+            this.cover_flow_wheel_last_at = Some(Instant::now());
+            if this.cover_flow_last_tick.is_none() {
+                this.cover_flow_last_tick = Some(Instant::now());
+            }
             this.cover_flow_flipped = false;
             cx.notify();
         }));
-
-    for idx in order {
-        let tidx = picks[idx];
-        let Some(track) = app.library.tracks.get(tidx) else {
-            continue;
-        };
-        let dist = idx as f32 - pos;
-        if dist.abs() >= 4.95 {
-            continue;
-        }
-        let tint = track
-            .artwork_path
-            .as_deref()
-            .map(|path| app.artwork.dominant_color(path))
-            .unwrap_or_else(|| accent_color_for_index(tidx));
-        let art = track.artwork_path.clone();
-
-        if dist.abs() < 0.04 {
-            // Crisp unwarped centered artwork with clean subtle drop shadow
-            let left = center_x - cover_size * 0.5;
-            let top = center_y - cover_size * 0.5;
-            stage = stage
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(left + 4.0))
-                        .top(px(top + 14.0))
-                        .w(px(cover_size - 8.0))
-                        .h(px(cover_size - 4.0))
-                        .rounded(px(8.0))
-                        .bg(rgba(0x0000007a)),
-                )
-                .child(
-                    div()
-                        .id(("cf-item", idx))
-                        .absolute()
-                        .left(px(left))
-                        .top(px(top))
-                        .w(px(cover_size))
-                        .h(px(cover_size))
-                        .rounded(px(6.0))
-                        .overflow_hidden()
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.cover_flow_drag_total > 6.0 {
-                                this.cover_flow_drag_total = 0.0;
-                                return;
-                            }
-                            let list = this.cover_flow_picks.clone();
-                            this.play_list(list, idx, cx);
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.context_menu = Some(crate::app::TrackContextMenu {
-                                    track_idx: tidx,
-                                    row_pos: None,
-                                    x: f32::from(ev.position.x),
-                                    y: f32::from(ev.position.y),
-                                    confirm_delete: false,
-                                });
-                                cx.notify();
-                            }),
-                        )
-                        .child(artwork_box(art.as_deref(), cover_size, 6.0, tint, p)),
-                );
-        } else if let Some((warped, min_x, min_y, w, h)) =
-            get_warped_render_image(art.as_deref(), tint, dist, cover_size, spread)
-        {
-            let left = center_x + min_x;
-            let top = center_y + min_y;
-            stage = stage.child(
-                div()
-                    .id(("cf-item", idx))
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .w(px(w))
-                    .h(px(h))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.cover_flow_drag_total > 6.0 {
-                            this.cover_flow_drag_total = 0.0;
-                            return;
-                        }
-                        this.cover_flow_target = Some(idx as f32);
-                        this.cover_flow_flipped = false;
-                        cx.notify();
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.context_menu = Some(crate::app::TrackContextMenu {
-                                track_idx: tidx,
-                                row_pos: None,
-                                x: f32::from(ev.position.x),
-                                y: f32::from(ev.position.y),
-                                confirm_delete: false,
-                            });
-                            cx.notify();
-                        }),
-                    )
-                    .child(img(warped).w(px(w)).h(px(h))),
-            );
-        }
-    }
 
     let active_track = app.library.tracks.get(picks[active_idx]);
     let active_title = active_track.map(|t| t.title.clone()).unwrap_or_default();
@@ -515,18 +610,18 @@ pub fn render_cover_flow(
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(10.0))
+        .gap(px(12.0))
         .child(stage)
         .child(
             div()
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(3.0))
+                .gap(px(2.0))
                 .px(px(24.0))
                 .child(
                     div()
-                        .text_size(px(17.5))
+                        .text_size(px(18.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text)
                         .truncate()
@@ -548,15 +643,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn perspective_warp_produces_tapered_bgra_trapezoid() {
-        let src = procedural_vinyl_rgba(RgbColor { r: 232, g: 255, b: 87 }, SRC_DIM);
-        let (warped, min_x, _min_y, w, h) =
-            warp_cover_quad(&src, 1.0, 260.0, 1.0).expect("warp should succeed");
-        assert!(w > 20.0 && h > 100.0);
-        assert!(min_x > 0.0, "right neighbor should sit to the right of center");
-        // Top-right corner of the axis-aligned bounding box is outside the sloped trapezoid -> transparent.
-        assert_eq!(warped.get_pixel(warped.width() - 1, 0)[3], 0);
-        // Center pixel of warped image must be opaque.
-        assert_eq!(warped.get_pixel(warped.width() / 2, warped.height() / 2)[3], 255);
+    fn strip_perspective_mapping_is_monotonic_and_covers_full_texture() {
+        let quad = flow_projected_corners(1.0, 280.0, false, 1.0);
+        let s_l = quad.top_left.scale.max(0.05);
+        let s_r = quad.top_right.scale.max(0.05);
+        let mut prev_u = 0.0f32;
+        for s in 1..=18 {
+            let a = s as f32 / 18.0;
+            let u = (a * s_r) / ((1.0 - a) * s_l + a * s_r);
+            assert!(u > prev_u && u <= 1.0001, "non-monotonic u={u} prev={prev_u}");
+            prev_u = u;
+        }
+        assert!((prev_u - 1.0).abs() < 1e-4);
     }
 }

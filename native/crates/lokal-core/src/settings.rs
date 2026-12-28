@@ -24,6 +24,10 @@ fn default_player_visualizer() -> String {
     "waveform".to_string()
 }
 
+fn default_player_bar_surface() -> String {
+    "glass".to_string()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -52,6 +56,30 @@ pub fn generate_pairing_pin() -> String {
     format!("{code:06}")
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RadioApiSpec {
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub station: Option<String>,
+    #[serde(rename = "match", default)]
+    pub match_expr: Option<String>,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub duration: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RadioStation {
     pub id: String,
@@ -63,6 +91,14 @@ pub struct RadioStation {
     pub tags: String,
     pub codec: String,
     pub bitrate: u32,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub country_code: Option<String>,
+    #[serde(default)]
+    pub lossless: bool,
+    #[serde(default)]
+    pub api: Option<RadioApiSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,6 +183,8 @@ pub struct AppSettings {
     pub autoeq_profile_id: Option<String>,
     #[serde(default = "default_player_visualizer")]
     pub player_visualizer_mode: String,
+    #[serde(default = "default_player_bar_surface")]
+    pub player_bar_surface: String,
     pub performance_mode: bool,
     pub auto_show_fullscreen_lyrics: bool,
     #[serde(default = "default_true")]
@@ -171,8 +209,42 @@ pub struct AppSettings {
     pub kouzu_api_key: String,
     pub monochrome_base_url: String,
     pub followed_artists: Vec<String>,
+    #[serde(default)]
+    pub followed_artists_ready: bool,
+    #[serde(default)]
+    pub apple_music_user_token: String,
     pub disabled_canvas_tracks: Vec<String>,
     pub morneye_addons: Vec<MorneyeAddonEntry>,
+
+    // Wave 10: Albums & Artists persisted view preferences (1:1 Electron)
+    #[serde(default = "default_album_sort_mode")]
+    pub album_sort_mode: String,
+    #[serde(default = "default_true")]
+    pub album_show_albums: bool,
+    #[serde(default = "default_true")]
+    pub album_show_eps: bool,
+    #[serde(default = "default_true")]
+    pub album_show_singles: bool,
+    #[serde(default = "default_artist_sort_mode")]
+    pub artist_sort_mode: String,
+    #[serde(default = "default_artist_density")]
+    pub artist_density: String,
+    #[serde(default)]
+    pub artist_followed_only: bool,
+    #[serde(default)]
+    pub artist_main_only: bool,
+}
+
+fn default_album_sort_mode() -> String {
+    "default".to_string()
+}
+
+fn default_artist_sort_mode() -> String {
+    "name".to_string()
+}
+
+fn default_artist_density() -> String {
+    "grid".to_string()
 }
 
 impl Default for AppSettings {
@@ -219,6 +291,7 @@ impl Default for AppSettings {
             inspector_width: default_inspector_width(),
             autoeq_profile_id: None,
             player_visualizer_mode: default_player_visualizer(),
+            player_bar_surface: default_player_bar_surface(),
             performance_mode: false,
             auto_show_fullscreen_lyrics: false,
             fullscreen_track_details: true,
@@ -240,8 +313,18 @@ impl Default for AppSettings {
             kouzu_api_key: String::new(),
             monochrome_base_url: "https://api.monochrome.tf".to_string(),
             followed_artists: Vec::new(),
+            followed_artists_ready: false,
+            apple_music_user_token: String::new(),
             disabled_canvas_tracks: Vec::new(),
             morneye_addons: Vec::new(),
+            album_sort_mode: default_album_sort_mode(),
+            album_show_albums: true,
+            album_show_eps: true,
+            album_show_singles: true,
+            artist_sort_mode: default_artist_sort_mode(),
+            artist_density: default_artist_density(),
+            artist_followed_only: false,
+            artist_main_only: false,
         }
     }
 }
@@ -250,10 +333,63 @@ impl AppSettings {
     const DB_KEY: &'static str = "rust_app_settings_v1";
 
     pub fn load(db: &LokalDb) -> Self {
+        let had_rust_settings = db.get_setting(Self::DB_KEY).is_some();
         let mut s = db
             .get_setting(Self::DB_KEY)
             .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
             .unwrap_or_default();
+
+        // Seed defaults directly from Electron's `settings` table on first attach
+        if !had_rust_settings {
+            if let Some(t) = db.get_setting("theme") {
+                if !t.trim().is_empty() {
+                    s.theme = t;
+                }
+            }
+            if let Some(g) = db.get_setting("home_greeting") {
+                s.show_home_greeting = g == "1" || g.eq_ignore_ascii_case("true");
+            }
+            if let Some(b) = db.get_setting("artwork_backdrop") {
+                s.dynamic_backdrop = b != "0" && !b.eq_ignore_ascii_case("false");
+            }
+            if let Some(surf) = db.get_setting("player_bar_surface") {
+                if matches!(surf.as_str(), "off" | "glass" | "mica" | "acrylic") {
+                    s.player_bar_surface = surf;
+                }
+            } else if let Some(glass) = db.get_setting("glass_player_bar") {
+                s.player_bar_surface = if glass == "0" { "off" } else { "glass" }.to_string();
+            }
+            if let Some(acc) = db.get_setting("accent_color") {
+                let trimmed = acc.trim();
+                if !trimmed.is_empty() && trimmed != "default" {
+                    s.accent_override = Some(trimmed.to_string());
+                }
+            }
+            if let Some(pr) = db.get_setting("phone_remote_enabled") {
+                s.remote_server_enabled = pr == "1" || pr.eq_ignore_ascii_case("true");
+            }
+        }
+
+        // Seed followed artists & Apple Music user token from Electron's `settings` table
+        if s.followed_artists.is_empty() && !s.followed_artists_ready {
+            if let Some(raw_fa) = db.get_setting("followed_artists") {
+                if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw_fa) {
+                    if !list.is_empty() {
+                        s.followed_artists = list;
+                    }
+                }
+            }
+            if let Some(ready) = db.get_setting("followed_artists_ready") {
+                s.followed_artists_ready = ready == "1" || ready.eq_ignore_ascii_case("true");
+            }
+        }
+        if s.apple_music_user_token.is_empty() {
+            if let Some(tok) = db.get_setting("apple_music_user_token") {
+                if !tok.trim().is_empty() {
+                    s.apple_music_user_token = tok;
+                }
+            }
+        }
 
         // Respect legacy ListenBrainz token if already saved in Electron Lokal
         if s.listenbrainz_token.is_empty() {
@@ -281,6 +417,15 @@ impl AppSettings {
         if let Ok(json) = serde_json::to_string(self) {
             let _ = db.set_setting(Self::DB_KEY, &json);
         }
+        if let Ok(fa_json) = serde_json::to_string(&self.followed_artists) {
+            let _ = db.set_setting("followed_artists", &fa_json);
+        }
+        if self.followed_artists_ready {
+            let _ = db.set_setting("followed_artists_ready", "1");
+        }
+        if !self.apple_music_user_token.trim().is_empty() {
+            let _ = db.set_setting("apple_music_user_token", self.apple_music_user_token.trim());
+        }
     }
 
     pub fn max_volume(&self) -> f32 {
@@ -302,5 +447,27 @@ impl AppSettings {
             RepeatMode::One => "one",
         }
         .to_string();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeds_defaults_from_electron_settings_table() {
+        let db = LokalDb::open_in_memory().expect("in-mem db");
+        db.set_setting("theme", "midnight").unwrap();
+        db.set_setting("home_greeting", "0").unwrap();
+        db.set_setting("artwork_backdrop", "1").unwrap();
+        db.set_setting("player_bar_surface", "glass").unwrap();
+        db.set_setting("accent_color", "blue").unwrap();
+
+        let s = AppSettings::load(&db);
+        assert_eq!(s.theme, "midnight");
+        assert!(!s.show_home_greeting);
+        assert!(s.dynamic_backdrop);
+        assert_eq!(s.player_bar_surface, "glass");
+        assert_eq!(s.accent_override.as_deref(), Some("blue"));
     }
 }

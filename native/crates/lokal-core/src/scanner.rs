@@ -175,6 +175,7 @@ pub fn read_track_metadata(path: &Path, artwork_dir: &Path) -> Result<Track> {
         track_num,
         disc_num,
         year,
+        genres: crate::db::parse_genres_field(genre.as_deref(), None),
         genre,
         duration_secs,
         artwork_path,

@@ -1,16 +1,21 @@
+use crate::link_v2::{
+    LinkStore, PairedDeviceRecord, PairingSession, WsFrame, decode_envelope, envelope,
+    run_mdns_responder, ws_handshake_response, ws_read_frame, ws_write_close, ws_write_pong,
+    ws_write_text,
+};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const DEFAULT_REMOTE_PORT: u16 = 47831;
+pub const DEFAULT_REMOTE_PORT: u16 = 3421;
 pub const DISCOVERY_UDP_PORT: u16 = 47832;
 pub const LOKAL_LINK_PROTO: &str = "lokal-link-v2";
 
@@ -28,6 +33,14 @@ pub struct RemoteConfig {
     pub version: String,
     pub require_pin: bool,
     pub pin: String,
+    #[serde(default)]
+    pub db_path: Option<PathBuf>,
+    #[serde(default = "default_active_user_id")]
+    pub active_user_id: String,
+}
+
+fn default_active_user_id() -> String {
+    "guest".to_string()
 }
 
 impl Default for RemoteConfig {
@@ -38,6 +51,8 @@ impl Default for RemoteConfig {
             version: env!("CARGO_PKG_VERSION").to_string(),
             require_pin: false,
             pin: crate::settings::generate_pairing_pin(),
+            db_path: None,
+            active_user_id: default_active_user_id(),
         }
     }
 }
@@ -189,6 +204,10 @@ pub enum RemoteCommand {
     QueueClear,
     SetSpeed { speed: f32 },
     SetEqEnabled { enabled: bool },
+    SetShuffle { enabled: bool },
+    SetRepeat { mode: String },
+    SetTrackLike { track_id: String, liked: bool },
+    FadePause,
     SelectOutput { name: String },
     CastUpnp { device_id: String },
     HandoffPull,
@@ -245,12 +264,14 @@ struct SharedRemoteData {
     audio_outputs: Vec<RemoteOutputInfo>,
     upnp_renderers: Vec<RemoteUpnpInfo>,
     connected_devices: HashMap<String, ConnectedDevice>,
+    ws_connected: HashMap<String, Arc<AtomicBool>>,
+    link_store: LinkStore,
     artwork_rev: u64,
     last_track_id: Option<String>,
 }
 
 impl SharedRemoteData {
-    fn new(config: RemoteConfig, lan_ip: String, port: u16) -> Self {
+    fn new(config: RemoteConfig, lan_ip: String, port: u16, link_store: LinkStore) -> Self {
         let base_url = format!("http://{lan_ip}:{port}");
         let mut state = RemoteStateSnapshot::default();
         state.device_name = config.device_name.clone();
@@ -270,9 +291,73 @@ impl SharedRemoteData {
             audio_outputs: Vec::new(),
             upnp_renderers: Vec::new(),
             connected_devices: HashMap::new(),
+            ws_connected: HashMap::new(),
+            link_store,
             artwork_rev: 1,
             last_track_id: None,
         }
+    }
+
+    fn electron_remote_state(&self) -> serde_json::Value {
+        let st = &self.state;
+        let current_track = st.track_id.as_ref().map(|tid| {
+            let extra = self.tracks.iter().find(|t| &t.id == tid);
+            let file_type = extra
+                .and_then(|t| Path::new(&t.file_path).extension().and_then(|e| e.to_str()))
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_else(|| "bin".to_string());
+            serde_json::json!({
+                "id": tid,
+                "title": st.title,
+                "artist": st.artist,
+                "album": st.album,
+                "duration": st.duration_secs,
+                "fileType": file_type,
+                "hasArtwork": st.artwork_path.is_some(),
+                "liked": st.liked,
+            })
+        });
+        let queue_json: Vec<serde_json::Value> = self
+            .queue
+            .items
+            .iter()
+            .map(|q| {
+                let extra = self.tracks.iter().find(|t| t.id == q.track_id);
+                let file_type = extra
+                    .and_then(|t| Path::new(&t.file_path).extension().and_then(|e| e.to_str()))
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_else(|| "bin".to_string());
+                serde_json::json!({
+                    "id": q.track_id,
+                    "title": q.title,
+                    "artist": q.artist,
+                    "album": q.album,
+                    "duration": q.duration_secs,
+                    "fileType": file_type,
+                    "hasArtwork": extra.and_then(|t| t.artwork_path.as_ref()).is_some(),
+                    "liked": extra.map(|t| t.liked).unwrap_or(false),
+                })
+            })
+            .collect();
+        let repeat = match st.repeat.as_str() {
+            "all" | "one" => st.repeat.as_str(),
+            _ => "none",
+        };
+        let current_index = self.queue.current_index.map(|i| i as i64).unwrap_or(-1);
+        serde_json::json!({
+            "connected": true,
+            "isPlaying": st.playing,
+            "progress": st.position_secs.max(0.0),
+            "duration": st.duration_secs.max(0.0),
+            "volume": st.volume.clamp(0.0, 1.0),
+            "repeat": repeat,
+            "shuffle": st.shuffle,
+            "currentTrack": current_track,
+            "updatedAt": now_ms(),
+            "queue": queue_json,
+            "currentIndex": current_index,
+            "userId": self.config.active_user_id,
+        })
     }
 
     fn prune_stale_devices(&mut self) {
@@ -325,6 +410,7 @@ pub struct RemoteServer {
     cmd_rx: Receiver<RemoteCommand>,
     http_handle: Option<JoinHandle<()>>,
     beacon_handle: Option<JoinHandle<()>>,
+    mdns_handle: Option<JoinHandle<()>>,
 }
 
 impl RemoteServer {
@@ -332,7 +418,15 @@ impl RemoteServer {
         Self::start_with_config(port, RemoteConfig::default())
     }
 
-    pub fn start_with_config(port: u16, config: RemoteConfig) -> std::io::Result<Self> {
+    pub fn start_with_config(port: u16, mut config: RemoteConfig) -> std::io::Result<Self> {
+        let link_store = match config.db_path.as_deref() {
+            Some(p) => LinkStore::open(p).unwrap_or_else(|_| {
+                LinkStore::open_in_memory().expect("in-memory link store")
+            }),
+            None => LinkStore::open_in_memory().expect("in-memory link store"),
+        };
+        config.device_id = link_store.desktop_id();
+
         let listener = TcpListener::bind(("0.0.0.0", port))?;
         let actual_port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
@@ -340,10 +434,14 @@ impl RemoteServer {
         let lan_ip = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
         let stop = Arc::new(AtomicBool::new(false));
         let state_rev = Arc::new(AtomicU64::new(1));
+        let mdns_id = config.device_id.clone();
+        let mdns_name = config.device_name.clone();
+        let mdns_ver = config.version.clone();
         let shared = Arc::new(RwLock::new(SharedRemoteData::new(
             config,
             lan_ip.clone(),
             actual_port,
+            link_store,
         )));
         let (cmd_tx, cmd_rx) = mpsc::channel();
 
@@ -356,13 +454,14 @@ impl RemoteServer {
             .spawn(move || {
                 while !stop_http.load(Ordering::Acquire) {
                     match listener.accept() {
-                        Ok((stream, _)) => {
+                        Ok((stream, peer)) => {
+                            let peer_ip = peer.ip().to_string();
                             let st = Arc::clone(&shared_http);
                             let tx = cmd_tx.clone();
                             let stop_conn = Arc::clone(&stop_http);
                             let rev_conn = Arc::clone(&rev_http);
                             thread::spawn(move || {
-                                let _ = handle_connection(stream, st, tx, stop_conn, rev_conn);
+                                let _ = handle_connection(stream, peer_ip, st, tx, stop_conn, rev_conn);
                             });
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -382,6 +481,15 @@ impl RemoteServer {
             })
             .ok();
 
+        let stop_mdns = Arc::clone(&stop);
+        let mdns_ip = lan_ip.clone();
+        let mdns_handle = thread::Builder::new()
+            .name("lokal-link-mdns".into())
+            .spawn(move || {
+                run_mdns_responder(stop_mdns, mdns_id, mdns_name, mdns_ver, mdns_ip, actual_port);
+            })
+            .ok();
+
         Ok(Self {
             port: actual_port,
             lan_ip,
@@ -391,7 +499,43 @@ impl RemoteServer {
             cmd_rx,
             http_handle: Some(http_handle),
             beacon_handle,
+            mdns_handle,
         })
+    }
+
+    pub fn desktop_id(&self) -> String {
+        self.shared.read().link_store.desktop_id()
+    }
+
+    pub fn create_pairing(&self) -> PairingSession {
+        let guard = self.shared.read();
+        guard
+            .link_store
+            .create_pairing(&guard.config.active_user_id, &guard.lan_ip, guard.port)
+    }
+
+    pub fn active_pairing(&self) -> Option<PairingSession> {
+        self.shared.read().link_store.active_pairing()
+    }
+
+    pub fn paired_devices(&self) -> Vec<PairedDeviceRecord> {
+        let guard = self.shared.read();
+        let mut list = guard.link_store.list_devices(&guard.config.active_user_id);
+        for d in &mut list {
+            d.connected = guard.ws_connected.contains_key(&d.id);
+        }
+        list
+    }
+
+    pub fn revoke_paired_device(&self, device_id: &str) -> bool {
+        let mut guard = self.shared.write();
+        let ok = guard
+            .link_store
+            .revoke_device(device_id, &guard.config.active_user_id);
+        if let Some(flag) = guard.ws_connected.remove(device_id) {
+            flag.store(true, Ordering::Release);
+        }
+        ok
     }
 
     pub fn base_url(&self) -> String {
@@ -513,10 +657,19 @@ impl RemoteServer {
 
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        {
+            let mut guard = self.shared.write();
+            for (_, flag) in guard.ws_connected.drain() {
+                flag.store(true, Ordering::Release);
+            }
+        }
         if let Some(h) = self.http_handle.take() {
             let _ = h.join();
         }
         if let Some(h) = self.beacon_handle.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.mdns_handle.take() {
             let _ = h.join();
         }
     }
@@ -575,8 +728,282 @@ fn run_udp_discovery_beacon(stop: Arc<AtomicBool>, shared: Arc<RwLock<SharedRemo
     }
 }
 
+fn translate_electron_command(action: &str, value: &serde_json::Value) -> Option<RemoteCommand> {
+    match action {
+        "togglePlay" => Some(RemoteCommand::Toggle),
+        "play" => Some(RemoteCommand::Play),
+        "pause" => Some(RemoteCommand::Pause),
+        "fadePause" => Some(RemoteCommand::FadePause),
+        "next" => Some(RemoteCommand::Next),
+        "prev" => Some(RemoteCommand::Previous),
+        "volume" => value.as_f64().map(|v| RemoteCommand::Volume {
+            volume: (v as f32).clamp(0.0, 2.0),
+        }),
+        "seek" => value.as_f64().map(|secs| RemoteCommand::Seek {
+            secs: secs.max(0.0),
+        }),
+        "toggleLike" => Some(RemoteCommand::ToggleLike),
+        "setTrackLike" => {
+            let track_id = value.get("trackId")?.as_str()?.to_string();
+            let liked = value.get("liked")?.as_bool()?;
+            Some(RemoteCommand::SetTrackLike { track_id, liked })
+        }
+        "setShuffle" => value
+            .as_bool()
+            .map(|enabled| RemoteCommand::SetShuffle { enabled }),
+        "setRepeat" => {
+            let mode = value.as_str()?;
+            if matches!(mode, "none" | "one" | "all") {
+                Some(RemoteCommand::SetRepeat {
+                    mode: mode.to_string(),
+                })
+            } else {
+                None
+            }
+        }
+        "playLibraryTrack" => {
+            let tid = value
+                .get("trackId")
+                .or_else(|| value.get("id"))
+                .and_then(|v| v.as_str())?;
+            Some(RemoteCommand::PlayTrackId {
+                track_id: tid.to_string(),
+            })
+        }
+        "playNextTracks" => {
+            let tid = value
+                .get("trackIds")
+                .and_then(|a| a.as_array())
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_str())
+                .or_else(|| {
+                    value
+                        .get("tracks")
+                        .and_then(|a| a.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|t| t.get("id"))
+                        .and_then(|v| v.as_str())
+                })?;
+            Some(RemoteCommand::QueueNext {
+                track_id: tid.to_string(),
+            })
+        }
+        "queueTracks" => {
+            let tid = value
+                .get("trackIds")
+                .and_then(|a| a.as_array())
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_str())
+                .or_else(|| {
+                    value
+                        .get("tracks")
+                        .and_then(|a| a.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|t| t.get("id"))
+                        .and_then(|v| v.as_str())
+                })?;
+            Some(RemoteCommand::QueueAppend {
+                track_id: tid.to_string(),
+            })
+        }
+        "playQueueIndex" => value
+            .as_u64()
+            .map(|idx| RemoteCommand::QueueJump { queue_index: idx as usize }),
+        "removeFromQueue" => value
+            .get("index")
+            .and_then(|v| v.as_u64())
+            .map(|idx| RemoteCommand::QueueRemove { queue_index: idx as usize }),
+        "reorderQueue" => {
+            let from = value.get("from")?.as_u64()? as usize;
+            let to = value.get("to")?.as_u64()? as usize;
+            Some(RemoteCommand::QueueMove { from, to })
+        }
+        "clearQueue" => Some(RemoteCommand::QueueClear),
+        "handoff" => Some(RemoteCommand::HandoffPush {
+            track_id: value
+                .get("trackId")
+                .or_else(|| value.get("track_id"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            title: value.get("title").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            artist: value.get("artist").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            position_ms: value
+                .get("positionMs")
+                .or_else(|| value.get("position_ms"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+            play: value.get("play").and_then(|v| v.as_bool()).unwrap_or(true),
+        }),
+        _ => None,
+    }
+}
+
+fn serve_ws_link(
+    mut stream: TcpStream,
+    ws_key: &str,
+    device: crate::link_v2::PairedDevice,
+    shared: Arc<RwLock<SharedRemoteData>>,
+    tx: Sender<RemoteCommand>,
+    stop: Arc<AtomicBool>,
+    state_rev: Arc<AtomicU64>,
+) -> std::io::Result<()> {
+    let handshake = ws_handshake_response(ws_key);
+    stream.write_all(handshake.as_bytes())?;
+    stream.flush()?;
+
+    let kill_flag = Arc::new(AtomicBool::new(false));
+    let (desktop_id, desktop_name, user_id, hist_n, ops_n, initial_state) = {
+        let mut guard = shared.write();
+        if let Some(prev) = guard.ws_connected.insert(device.id.clone(), Arc::clone(&kill_flag)) {
+            prev.store(true, Ordering::Release);
+        }
+        let (hn, on) = guard.link_store.sync_counts(&device.user_id);
+        (
+            guard.link_store.desktop_id(),
+            guard.config.device_name.clone(),
+            device.user_id.clone(),
+            hn,
+            on,
+            guard.electron_remote_state(),
+        )
+    };
+
+    let hello_msg = envelope(
+        "hello",
+        serde_json::json!({
+            "desktopId": desktop_id,
+            "name": desktop_name,
+            "platform": "win32",
+            "user": { "id": user_id },
+            "proto": 1,
+            "capabilities": ["remote", "handoff", "history", "library", "theme", "track_lifecycle"],
+            "syncPreview": { "history": hist_n, "operations": ops_n },
+        }),
+        None,
+    );
+    ws_write_text(&mut stream, &hello_msg)?;
+    let state_msg = envelope("state", initial_state, None);
+    ws_write_text(&mut stream, &state_msg)?;
+
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(60)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut last_rev = state_rev.load(Ordering::Acquire);
+    let mut last_ping = std::time::Instant::now();
+    let mut reader = BufReader::new(stream.try_clone()?);
+
+    while !stop.load(Ordering::Acquire) && !kill_flag.load(Ordering::Acquire) {
+        let cur_rev = state_rev.load(Ordering::Acquire);
+        if cur_rev != last_rev {
+            let snap = shared.read().electron_remote_state();
+            if ws_write_text(&mut stream, &envelope("state", snap, None)).is_err() {
+                break;
+            }
+            last_rev = cur_rev;
+        }
+        match ws_read_frame(&mut reader) {
+            Ok(Some(WsFrame::Text(raw))) => {
+                let Ok(env) = decode_envelope(&raw) else {
+                    let _ = ws_write_text(
+                        &mut stream,
+                        &envelope("ack", serde_json::json!({"ok": false, "error": "Invalid link message"}), None),
+                    );
+                    continue;
+                };
+                let store = shared.read().link_store.clone();
+                store.touch_device(&device.id);
+                match env.msg_type.as_str() {
+                    "hello" => {
+                        if let Some(dname) = env.body.get("deviceName").and_then(|v| v.as_str()) {
+                            store.update_device_name(&device.id, &device.user_id, dname);
+                        }
+                    }
+                    "command" => {
+                        let action = env.body.get("action").and_then(|v| v.as_str()).unwrap_or("");
+                        let val = env.body.get("value").unwrap_or(&serde_json::Value::Null);
+                        if let Some(cmd) = translate_electron_command(action, val) {
+                            let _ = tx.send(cmd);
+                            let _ = ws_write_text(
+                                &mut stream,
+                                &envelope("ack", serde_json::json!({"ok": true}), Some(&env.id)),
+                            );
+                        } else {
+                            let _ = ws_write_text(
+                                &mut stream,
+                                &envelope("ack", serde_json::json!({"ok": false, "error": "Unsupported command"}), Some(&env.id)),
+                            );
+                        }
+                    }
+                    "queue" => {
+                        let (q, idx) = {
+                            let guard = shared.read();
+                            let snap = guard.electron_remote_state();
+                            (
+                                snap.get("queue").cloned().unwrap_or(serde_json::json!([])),
+                                snap.get("currentIndex").cloned().unwrap_or(serde_json::json!(-1)),
+                            )
+                        };
+                        let _ = ws_write_text(
+                            &mut stream,
+                            &envelope("queue", serde_json::json!({"queue": q, "index": idx}), Some(&env.id)),
+                        );
+                    }
+                    "history.pull" => {
+                        let cursor = env.body.get("cursor").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let res = store.pull_history(&device.user_id, cursor);
+                        let _ = ws_write_text(&mut stream, &envelope("history.events", res, Some(&env.id)));
+                    }
+                    "history.push" => {
+                        let items = env.body.get("items").and_then(|v| v.as_array()).map(|v| v.as_slice()).unwrap_or(&[]);
+                        let accepted = store.push_history(items, &device.user_id, &device.id);
+                        let _ = ws_write_text(
+                            &mut stream,
+                            &envelope("ack", serde_json::json!({"ok": true, "accepted": accepted}), Some(&env.id)),
+                        );
+                    }
+                    "library.pull" => {
+                        let cursor = env.body.get("cursor").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let lifecycle = env.body.get("trackLifecycle").and_then(|v| v.as_bool()).unwrap_or(true);
+                        let res = store.pull_library_ops(&device.user_id, cursor, lifecycle);
+                        let _ = ws_write_text(&mut stream, &envelope("library.ops", res, Some(&env.id)));
+                    }
+                    "library.push" => {
+                        let items = env.body.get("items").and_then(|v| v.as_array()).map(|v| v.as_slice()).unwrap_or(&[]);
+                        let accepted = store.push_library_ops(items, &device.user_id, &device.id);
+                        let _ = ws_write_text(
+                            &mut stream,
+                            &envelope("ack", serde_json::json!({"ok": true, "accepted": accepted}), Some(&env.id)),
+                        );
+                    }
+                    "bye" => {
+                        let _ = ws_write_close(&mut stream, 1000, "bye");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Some(WsFrame::Ping(p))) => {
+                if ws_write_pong(&mut stream, &p).is_err() {
+                    break;
+                }
+            }
+            Ok(Some(WsFrame::Pong)) | Ok(None) => {}
+            Ok(Some(WsFrame::Close)) | Err(_) => break,
+        }
+        if last_ping.elapsed() >= Duration::from_secs(25) {
+            last_ping = std::time::Instant::now();
+        }
+    }
+
+    let mut guard = shared.write();
+    if guard.ws_connected.get(&device.id).is_some_and(|f| Arc::ptr_eq(f, &kill_flag)) {
+        guard.ws_connected.remove(&device.id);
+    }
+    Ok(())
+}
+
 fn handle_connection(
     mut stream: TcpStream,
+    peer_ip: String,
     shared: Arc<RwLock<SharedRemoteData>>,
     tx: Sender<RemoteCommand>,
     stop: Arc<AtomicBool>,
@@ -600,6 +1027,9 @@ fn handle_connection(
     let mut content_len = 0usize;
     let mut range_header: Option<String> = None;
     let mut pin_header: Option<String> = None;
+    let mut remote_token_header: Option<String> = None;
+    let mut ws_upgrade = false;
+    let mut ws_key: Option<String> = None;
     loop {
         let mut line = String::new();
         let n = reader.read_line(&mut line)?;
@@ -620,6 +1050,15 @@ fn handle_connection(
                 "x-lokal-pin" => {
                     pin_header = Some(val.to_string());
                 }
+                "x-remote-token" => {
+                    remote_token_header = Some(val.to_string());
+                }
+                "upgrade" if val.eq_ignore_ascii_case("websocket") => {
+                    ws_upgrade = true;
+                }
+                "sec-websocket-key" => {
+                    ws_key = Some(val.to_string());
+                }
                 _ => {}
             }
         }
@@ -628,11 +1067,34 @@ fn handle_connection(
     let (path, query) = raw_path.split_once('?').unwrap_or((raw_path, ""));
 
     if method == "OPTIONS" {
-        let hdr = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET,POST,OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type,X-Lokal-Pin\r\nConnection: close\r\n\r\n";
+        let hdr = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET,POST,OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type,X-Lokal-Pin,X-Remote-Token\r\nConnection: close\r\n\r\n";
         return stream.write_all(hdr.as_bytes());
     }
 
-    // Public routes (PWA + info discovery)
+    // Authenticate paired mobile token if provided via header or query
+    let candidate_token = remote_token_header
+        .clone()
+        .or_else(|| query_param(query, "token"));
+    let paired_device = candidate_token
+        .as_deref()
+        .and_then(|tok| shared.read().link_store.authenticate(tok));
+
+    // WebSocket upgrade for Lokal Link v2 (`GET /api/remote/ws`)
+    if method == "GET" && path == "/api/remote/ws" && ws_upgrade {
+        let Some(ref key) = ws_key else {
+            return write_response(&mut stream, "400 Bad Request", "text/plain", b"Missing WebSocket key");
+        };
+        let Some(dev) = paired_device else {
+            return write_response(&mut stream, "401 Unauthorized", "application/json", br#"{"error":"Unauthorized"}"#);
+        };
+        let active_uid = shared.read().config.active_user_id.clone();
+        if dev.user_id != active_uid {
+            return write_response(&mut stream, "401 Unauthorized", "application/json", br#"{"error":"Profile mismatch"}"#);
+        }
+        return serve_ws_link(stream, key, dev, shared, tx, stop, state_rev);
+    }
+
+    // Public routes (PWA + info discovery + pairing + zero-secret identity challenge)
     match (method, path) {
         ("GET", "/") | ("GET", "/remote") => {
             return write_response(
@@ -648,20 +1110,200 @@ fn handle_connection(
                 "proto": LOKAL_LINK_PROTO,
                 "id": guard.config.device_id,
                 "name": guard.config.device_name,
-                "platform": "desktop",
+                "platform": "win32",
                 "version": guard.config.version,
                 "pin_required": guard.config.require_pin,
                 "base_url": guard.base_url,
-                "capabilities": ["playback", "queue", "lyrics", "handoff", "stream", "eq", "devices"],
+                "capabilities": ["playback", "queue", "lyrics", "handoff", "stream", "eq", "devices", "remote", "history", "library"],
             });
             let body = serde_json::to_vec(&info).unwrap_or_default();
             return write_response(&mut stream, "200 OK", "application/json", &body);
         }
+        ("POST", "/api/remote/pair") => {
+            let mut body = vec![0u8; content_len];
+            if content_len > 0 {
+                reader.read_exact(&mut body)?;
+            }
+            let Ok(req) = serde_json::from_slice::<serde_json::Value>(&body) else {
+                return write_response(&mut stream, "400 Bad Request", "application/json", br#"{"error":"Invalid JSON"}"#);
+            };
+            let code = req.get("code").and_then(|v| v.as_str()).unwrap_or("");
+            let dev_id = req.get("deviceId").and_then(|v| v.as_str()).unwrap_or("");
+            let dev_name = req.get("deviceName").and_then(|v| v.as_str()).unwrap_or("");
+            let (store, desk_name) = {
+                let g = shared.read();
+                (g.link_store.clone(), g.config.device_name.clone())
+            };
+            match store.pair(code, dev_id, dev_name, &peer_ip, &desk_name) {
+                Ok(res) => {
+                    let bytes = serde_json::to_vec(&res).unwrap_or_default();
+                    return write_response(&mut stream, "200 OK", "application/json", &bytes);
+                }
+                Err((status, msg)) => {
+                    let st_str = match status {
+                        400 => "400 Bad Request",
+                        401 => "401 Unauthorized",
+                        429 => "429 Too Many Requests",
+                        _ => "500 Internal Server Error",
+                    };
+                    let bytes = serde_json::json!({ "error": msg }).to_string();
+                    return write_response(&mut stream, st_str, "application/json", bytes.as_bytes());
+                }
+            }
+        }
+        ("POST", "/api/remote/identity") => {
+            let mut body = vec![0u8; content_len];
+            if content_len > 0 {
+                reader.read_exact(&mut body)?;
+            }
+            let Ok(req) = serde_json::from_slice::<serde_json::Value>(&body) else {
+                return write_response(&mut stream, "400 Bad Request", "application/json", br#"{"error":"Invalid JSON"}"#);
+            };
+            let dev_id = req.get("deviceId").and_then(|v| v.as_str()).unwrap_or("");
+            let challenge = req.get("challenge").and_then(|v| v.as_str()).unwrap_or("");
+            let (store, uid) = {
+                let g = shared.read();
+                (g.link_store.clone(), g.config.active_user_id.clone())
+            };
+            match store.identity(dev_id, challenge, &uid) {
+                Ok(proof) => {
+                    let bytes = serde_json::to_vec(&proof).unwrap_or_default();
+                    return write_response(&mut stream, "200 OK", "application/json", &bytes);
+                }
+                Err((status, msg)) => {
+                    let st_str = match status {
+                        400 => "400 Bad Request",
+                        401 => "401 Unauthorized",
+                        _ => "500 Internal Server Error",
+                    };
+                    let bytes = serde_json::json!({ "error": msg }).to_string();
+                    return write_response(&mut stream, st_str, "application/json", bytes.as_bytes());
+                }
+            }
+        }
         _ => {}
     }
 
-    // Optional 6-digit PIN enforcement for all /api/* routes
-    if path.starts_with("/api/") {
+    // Electron/Mobile `/api/remote/*` endpoints
+    if path.starts_with("/api/remote/") {
+        let require_pin = shared.read().config.require_pin;
+        if paired_device.is_none() && require_pin {
+            return write_response(&mut stream, "401 Unauthorized", "application/json", br#"{"error":"Unauthorized"}"#);
+        }
+        let active_uid = shared.read().config.active_user_id.clone();
+        let is_paired_user = paired_device
+            .as_ref()
+            .is_some_and(|d| d.user_id == active_uid);
+
+        match (method, path) {
+            ("GET", "/api/remote/state") => {
+                let bytes = serde_json::to_vec(&shared.read().electron_remote_state()).unwrap_or_default();
+                return write_response(&mut stream, "200 OK", "application/json", &bytes);
+            }
+            ("POST", "/api/remote/command") => {
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    reader.read_exact(&mut body)?;
+                }
+                let Ok(req) = serde_json::from_slice::<serde_json::Value>(&body) else {
+                    return write_response(&mut stream, "400 Bad Request", "application/json", br#"{"error":"Invalid JSON"}"#);
+                };
+                let action = req.get("action").and_then(|v| v.as_str()).unwrap_or("");
+                let value = req.get("value").unwrap_or(&serde_json::Value::Null);
+                if let Some(cmd) = translate_electron_command(action, value) {
+                    let _ = tx.send(cmd);
+                    return write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+                }
+                return write_response(&mut stream, "400 Bad Request", "application/json", br#"{"error":"Unsupported remote command"}"#);
+            }
+            ("GET", "/api/remote/connection") => {
+                let g = shared.read();
+                let url = format!("{}/remote", g.base_url);
+                let payload = serde_json::json!({
+                    "sameWifiRequired": true,
+                    "primary": url,
+                    "urls": [url],
+                    "tokenRequired": g.config.require_pin,
+                });
+                let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+                return write_response(&mut stream, "200 OK", "application/json", &bytes);
+            }
+            ("GET", "/api/remote/profile") => {
+                if !is_paired_user {
+                    return write_response(&mut stream, "403 Forbidden", "application/json", br#"{"error":"Pair this phone first."}"#);
+                }
+                let store = shared.read().link_store.clone();
+                let prof = store.load_user_profile(&active_uid);
+                let payload = serde_json::json!({
+                    "profile": prof.map(|u| serde_json::json!({
+                        "id": u.id,
+                        "username": u.username,
+                        "displayName": u.display_name,
+                        "hasAvatar": u.avatar_path.as_ref().is_some_and(|p| Path::new(p).is_file()),
+                    }))
+                });
+                let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+                return write_response(&mut stream, "200 OK", "application/json", &bytes);
+            }
+            ("GET", "/api/remote/profile/avatar") => {
+                if !is_paired_user {
+                    return write_response(&mut stream, "403 Forbidden", "application/json", br#"{"error":"Pair this phone first."}"#);
+                }
+                let store = shared.read().link_store.clone();
+                let avatar = store.load_user_profile(&active_uid).and_then(|u| u.avatar_path);
+                return serve_artwork_path(&mut stream, avatar.as_deref());
+            }
+            ("GET", "/api/remote/files") => {
+                if !is_paired_user {
+                    return write_response(&mut stream, "403 Forbidden", "application/json", br#"{"error":"Pair this phone first."}"#);
+                }
+                return write_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json",
+                    br#"{"originalFiles":true,"contentMatching":false,"sizeMatching":false}"#,
+                );
+            }
+            ("GET", p) if p.starts_with("/api/remote/files/") => {
+                if !is_paired_user {
+                    return write_response(&mut stream, "403 Forbidden", "application/json", br#"{"error":"Pair this phone first."}"#);
+                }
+                let tid = url_decode(p.trim_start_matches("/api/remote/files/"));
+                let file_path = shared
+                    .read()
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == tid)
+                    .map(|t| t.file_path.clone());
+                if let Some(fp) = file_path {
+                    return serve_audio_file(&mut stream, Path::new(&fp), None);
+                }
+                return write_response(&mut stream, "404 Not Found", "text/plain", b"Track not found");
+            }
+            ("POST", "/api/remote/library/lyrics") => {
+                if !is_paired_user {
+                    return write_response(&mut stream, "403 Forbidden", "application/json", br#"{"error":"Pair this phone first."}"#);
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    reader.read_exact(&mut body)?;
+                }
+                let ids: Vec<String> = serde_json::from_slice::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| v.get("ids").and_then(|a| a.as_array()).cloned())
+                    .map(|arr| arr.into_iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+                let store = shared.read().link_store.clone();
+                let items = store.export_cached_lyrics(&ids);
+                let bytes = serde_json::json!({ "items": items }).to_string();
+                return write_response(&mut stream, "200 OK", "application/json", bytes.as_bytes());
+            }
+            _ => return write_response(&mut stream, "404 Not Found", "application/json", br#"{"error":"Not Found"}"#),
+        }
+    }
+
+    // Optional 6-digit PIN enforcement for legacy `/api/*` routes (bypassed by valid `x-remote-token`)
+    if path.starts_with("/api/") && paired_device.is_none() {
         let pin_ok = {
             let guard = shared.read();
             if !guard.config.require_pin {
@@ -755,21 +1397,33 @@ fn handle_connection(
         }
         ("GET", p) if p.starts_with("/api/artwork/") => {
             let tid = url_decode(p.trim_start_matches("/api/artwork/"));
-            let art = {
+            let want_full = query_param(query, "full").as_deref() == Some("1");
+            let (art, audio_path) = {
                 let guard = shared.read();
-                guard
-                    .tracks
-                    .iter()
-                    .find(|t| t.id == tid)
-                    .and_then(|t| t.artwork_path.clone())
-                    .or_else(|| {
-                        if guard.state.track_id.as_deref() == Some(tid.as_str()) {
-                            guard.state.artwork_path.clone()
-                        } else {
-                            None
-                        }
-                    })
+                let tr = guard.tracks.iter().find(|t| t.id == tid);
+                let a = tr.and_then(|t| t.artwork_path.clone()).or_else(|| {
+                    if guard.state.track_id.as_deref() == Some(tid.as_str()) {
+                        guard.state.artwork_path.clone()
+                    } else {
+                        None
+                    }
+                });
+                let fp = tr.map(|t| t.file_path.clone());
+                (a, fp)
             };
+            if want_full {
+                if let Some(img) = crate::artwork::load_best_artwork_image(
+                    art.as_deref(),
+                    audio_path.as_deref(),
+                    1024,
+                ) {
+                    let mut jpeg = Vec::new();
+                    let mut cursor = std::io::Cursor::new(&mut jpeg);
+                    if img.write_to(&mut cursor, image::ImageFormat::Jpeg).is_ok() {
+                        return write_response(&mut stream, "200 OK", "image/jpeg", &jpeg);
+                    }
+                }
+            }
             serve_artwork_path(&mut stream, art.as_deref())
         }
         ("GET", "/api/library") => {

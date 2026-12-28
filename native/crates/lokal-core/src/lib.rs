@@ -15,6 +15,7 @@ pub mod genre_taxonomy;
 pub mod greeting;
 pub mod kouzu;
 pub mod library;
+pub mod link_v2;
 pub mod lyrics;
 pub mod lyrics_physics;
 pub mod media_keys;
@@ -26,9 +27,11 @@ pub mod motion_art;
 pub mod music_video;
 pub mod online;
 pub mod playlists;
+pub mod provider_playlists;
 pub mod queue;
 pub mod radio;
 pub mod recap;
+pub mod releases;
 pub mod remote_server;
 pub mod scanner;
 pub mod scrobble;
@@ -73,6 +76,7 @@ mod tests {
             disc_num: Some(1),
             year: Some(2025),
             genre: Some("Synthwave; Electronic".into()),
+            genres: vec!["Synthwave".into(), "Electronic".into()],
             duration_secs: 320.0,
             artwork_path: None,
             bitrate_kbps: Some(2400),
@@ -184,8 +188,9 @@ mod tests {
         let loaded = db.load_tracks().unwrap();
         assert_eq!(loaded.len(), 2);
         let idx = LibraryIndex::from_tracks(loaded);
-        assert!(idx.genres.iter().any(|g| g.name == "Synthwave"));
+        // Electron `genreList.js` groups "Synthwave" into canonical "Electronic".
         assert!(idx.genres.iter().any(|g| g.name == "Electronic"));
+        assert!(!idx.genres.iter().any(|g| g.name == "Synthwave"));
 
         let history = db.load_play_history().unwrap();
         let recap = build_recap(&history, &idx, RecapPeriod::Week);
@@ -395,6 +400,8 @@ mod tests {
             version: "1.1.0".into(),
             require_pin: true,
             pin: "482910".into(),
+            db_path: None,
+            active_user_id: "guest".into(),
         };
         let mut srv =
             remote_server::RemoteServer::start_with_config(0, cfg).expect("start link v2 server");
@@ -560,6 +567,94 @@ mod tests {
             c,
             remote_server::RemoteCommand::HandoffPush { position_ms: 61200, play: true, .. }
         )));
+        srv.stop();
+    }
+
+    #[test]
+    fn lokal_link_v2_electron_mobile_http_protocol() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+
+        let http = |port: u16, req: &str| -> String {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+            s.write_all(req.as_bytes()).unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).unwrap();
+            out
+        };
+
+        let cfg = remote_server::RemoteConfig {
+            device_id: "ignore-me".into(),
+            device_name: "Lokal Test PC".into(),
+            version: "2.0.1".into(),
+            require_pin: true,
+            pin: "123456".into(),
+            db_path: None,
+            active_user_id: "user-1".into(),
+        };
+        let mut srv = remote_server::RemoteServer::start_with_config(0, cfg).unwrap();
+        let port = srv.port();
+        srv.update_state(remote_server::RemoteStateSnapshot {
+            playing: true,
+            title: "Starlight".into(),
+            artist: "Muse".into(),
+            album: "BHAR".into(),
+            position_secs: 15.0,
+            duration_secs: 240.0,
+            volume: 0.75,
+            shuffle: true,
+            repeat: "all".into(),
+            track_id: Some("t-42".into()),
+            ..Default::default()
+        });
+
+        let pairing = srv.create_pairing();
+        assert_eq!(pairing.code.len(), 6);
+        let pair_body = serde_json::json!({
+            "code": pairing.code,
+            "deviceId": "mobile-dev-1234",
+            "deviceName": "iPhone Test"
+        })
+        .to_string();
+        let pair_resp = http(
+            port,
+            &format!(
+                "POST /api/remote/pair HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                pair_body.len(),
+                pair_body
+            ),
+        );
+        assert!(pair_resp.starts_with("HTTP/1.1 200 OK"), "pair_resp={pair_resp}");
+        let pair_json: serde_json::Value =
+            serde_json::from_str(pair_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        let token = pair_json["token"].as_str().unwrap();
+
+        let state_resp = http(
+            port,
+            &format!("GET /api/remote/state HTTP/1.1\r\nHost: 127.0.0.1\r\nx-remote-token: {token}\r\nConnection: close\r\n\r\n"),
+        );
+        assert!(state_resp.starts_with("HTTP/1.1 200 OK"));
+        let st: serde_json::Value =
+            serde_json::from_str(state_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(st["connected"], true);
+        assert_eq!(st["isPlaying"], true);
+        assert_eq!(st["repeat"], "all");
+        assert_eq!(st["shuffle"], true);
+        assert_eq!(st["currentTrack"]["title"], "Starlight");
+
+        let cmd_body = r#"{"action":"setRepeat","value":"one"}"#;
+        let cmd_resp = http(
+            port,
+            &format!(
+                "POST /api/remote/command HTTP/1.1\r\nHost: 127.0.0.1\r\nx-remote-token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                cmd_body.len(),
+                cmd_body
+            ),
+        );
+        assert!(cmd_resp.starts_with("HTTP/1.1 200 OK"));
+        let cmds = srv.poll_commands();
+        assert!(matches!(cmds.first(), Some(remote_server::RemoteCommand::SetRepeat { mode }) if mode == "one"));
+
         srv.stop();
     }
 

@@ -69,6 +69,8 @@ pub struct Track {
     pub disc_num: Option<u32>,
     pub year: Option<i32>,
     pub genre: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
     pub duration_secs: f64,
     pub artwork_path: Option<String>,
     pub bitrate_kbps: Option<u32>,
@@ -169,6 +171,33 @@ impl Track {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseKind {
+    Album,
+    Ep,
+    Single,
+}
+
+impl ReleaseKind {
+    pub fn classify(track_count: usize, total_duration_secs: f64) -> Self {
+        if track_count <= 1 {
+            Self::Single
+        } else if track_count <= 6 && total_duration_secs < 1800.0 {
+            Self::Ep
+        } else {
+            Self::Album
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Album => "Albums",
+            Self::Ep => "EPs",
+            Self::Single => "Singles",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AlbumSummary {
     pub name: String,
@@ -178,6 +207,8 @@ pub struct AlbumSummary {
     pub track_indices: Vec<usize>,
     pub total_duration_secs: f64,
     pub best_quality: QualityTier,
+    pub release_kind: ReleaseKind,
+    pub added_at: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -187,6 +218,8 @@ pub struct ArtistSummary {
     pub album_count: usize,
     pub artwork_path: Option<String>,
     pub total_plays: u32,
+    pub is_main_artist: bool,
+    pub latest_added_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -195,6 +228,10 @@ pub struct Playlist {
     pub name: String,
     pub description: Option<String>,
     pub cover_path: Option<String>,
+    pub smart_rules: Option<String>,
+    pub sync_url: Option<String>,
+    pub sync_platform: Option<String>,
+    pub synced_at: Option<i64>,
     pub track_ids: Vec<String>,
 }
 

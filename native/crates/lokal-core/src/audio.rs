@@ -1,5 +1,8 @@
 use crate::autoeq::{ParametricEq, find_profile};
-use crate::dsp::{SPECTRUM_BANDS, SpectrumAnalyzer, TenBandEq, soft_limit_sample};
+use crate::dsp::{
+    BUTTERCHURN_WAVEFORM_SAMPLES, SPECTRUM_BANDS, SpectrumAnalyzer, TenBandEq, WAVEFORM_SAMPLES,
+    soft_limit_sample,
+};
 use crate::model::{AudioPipelineInfo, PlaybackStatus};
 use anyhow::{Context, Result, anyhow};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -57,6 +60,7 @@ pub struct AudioSnapshot {
     pub is_live_stream: bool,
     pub track_ended: bool,
     pub spectrum: [f32; SPECTRUM_BANDS],
+    pub waveform: [f32; WAVEFORM_SAMPLES],
     pub pipeline: AudioPipelineInfo,
     pub last_error: Option<String>,
 }
@@ -79,6 +83,8 @@ struct SharedPlaybackState {
     eq_settings: Mutex<EqSettings>,
     autoeq_profile_id: Mutex<Option<String>>,
     spectrum: Mutex<[f32; SPECTRUM_BANDS]>,
+    waveform: Mutex<[f32; WAVEFORM_SAMPLES]>,
+    bc_waveform: Mutex<[u8; BUTTERCHURN_WAVEFORM_SAMPLES]>,
     pipeline: Mutex<AudioPipelineInfo>,
     last_error: Mutex<Option<String>>,
 }
@@ -103,6 +109,8 @@ impl SharedPlaybackState {
             eq_settings: Mutex::new(EqSettings::default()),
             autoeq_profile_id: Mutex::new(None),
             spectrum: Mutex::new([0.0; SPECTRUM_BANDS]),
+            waveform: Mutex::new([0.0; WAVEFORM_SAMPLES]),
+            bc_waveform: Mutex::new([128; BUTTERCHURN_WAVEFORM_SAMPLES]),
             pipeline: Mutex::new(AudioPipelineInfo::default()),
             last_error: Mutex::new(None),
         }
@@ -244,6 +252,7 @@ impl AudioEngine {
         self.shared.track_ended.store(false, Ordering::Release);
         self.shared.is_live_stream.store(false, Ordering::Release);
         *self.shared.spectrum.lock() = [0.0; SPECTRUM_BANDS];
+        *self.shared.waveform.lock() = [0.0; WAVEFORM_SAMPLES];
     }
 
     /// Play a live Internet Radio HTTP stream natively through Symphonia + EQ + FFT + CPAL.
@@ -640,6 +649,11 @@ impl AudioEngine {
                         if let Some(mut guard) = shared_cb.spectrum.try_lock() {
                             *guard = decayed;
                         }
+                        if let Some(mut wg) = shared_cb.waveform.try_lock() {
+                            for v in wg.iter_mut() {
+                                *v *= 0.72;
+                            }
+                        }
                         return;
                     }
 
@@ -713,6 +727,14 @@ impl AudioEngine {
                         if let Some(mut guard) = shared_cb.spectrum.try_lock() {
                             *guard = bands;
                         }
+                        let wave = analyzer.waveform_snapshot();
+                        if let Some(mut wg) = shared_cb.waveform.try_lock() {
+                            *wg = wave;
+                        }
+                        let bc_wave = analyzer.waveform_1024_u8();
+                        if let Some(mut bg) = shared_cb.bc_waveform.try_lock() {
+                            *bg = bc_wave;
+                        }
                         let fill_pct = ((cons.occupied_len() as f32 / RING_CAPACITY_SAMPLES as f32)
                             * 100.0)
                             .clamp(0.0, 100.0) as u8;
@@ -745,6 +767,15 @@ impl AudioEngine {
 
     pub fn pause(&self) {
         self.shared.is_playing.store(false, Ordering::Release);
+    }
+
+    pub fn butterchurn_waveform_u8(&self) -> [u8; BUTTERCHURN_WAVEFORM_SAMPLES] {
+        *self.shared.bc_waveform.lock()
+    }
+
+    pub fn butterchurn_waveform_shared(&self) -> Arc<Mutex<[u8; BUTTERCHURN_WAVEFORM_SAMPLES]>> {
+        // Clone latest snapshot helper for background threads
+        Arc::new(Mutex::new(*self.shared.bc_waveform.lock()))
     }
 
     pub fn toggle_play_pause(&self) -> bool {
@@ -842,6 +873,7 @@ impl AudioEngine {
             is_live_stream: self.shared.is_live_stream.load(Ordering::Acquire),
             track_ended,
             spectrum: *self.shared.spectrum.lock(),
+            waveform: *self.shared.waveform.lock(),
             pipeline: self.shared.pipeline.lock().clone(),
             last_error: self.shared.last_error.lock().clone(),
         }

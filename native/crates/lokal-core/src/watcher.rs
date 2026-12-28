@@ -36,7 +36,14 @@ impl LibraryWatcher {
                     event.kind,
                     EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
                 );
-                if interesting && event.paths.iter().any(|p| is_audio_file(p)) {
+                if interesting
+                    && event.paths.iter().any(|p| {
+                        let in_incoming = p.components().any(|c| {
+                            c.as_os_str() == std::ffi::OsStr::new(crate::online::INCOMING_DIR_NAME)
+                        });
+                        !in_incoming && is_audio_file(p)
+                    })
+                {
                     dirty.store(true, Ordering::Release);
                 }
             }

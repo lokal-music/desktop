@@ -1,15 +1,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod artwork_cache;
+mod backdrop;
+mod butterchurn_host;
 mod cover_flow_view;
+mod design_tokens;
 mod extra_pages;
 mod flow_page;
+mod fullscreen_views;
 mod icons;
 mod lyrics_view;
+mod milkdrop;
 mod modals;
 mod pages;
 mod settings_page;
+mod smooth_scroll;
 mod theme;
+mod video_player;
 mod views;
 mod wave3_pages;
 mod widgets;
@@ -56,8 +64,8 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some(format!("Lokal Rust {}", env!("CARGO_PKG_VERSION")).into()),
-                    appears_transparent: false,
+                    title: Some("Lokal Music".into()),
+                    appears_transparent: true,
                     traffic_light_position: None,
                 }),
                 focus: true,

@@ -86,6 +86,7 @@ pub struct LibraryIndex {
     pub albums: Vec<AlbumSummary>,
     pub artists: Vec<ArtistSummary>,
     pub genres: Vec<GenreSummary>,
+    pub no_genre_track_indices: Vec<usize>,
     pub mixes: Vec<MixCard>,
     pub stats: LibraryStats,
     /// Pre-lowercased search haystacks per track for sub-millisecond filtering at 50k+ tracks.
@@ -114,16 +115,20 @@ impl LibraryIndex {
 
         let mut album_map: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
         let mut artist_map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        let mut genre_map: BTreeMap<String, (String, Vec<usize>)> = BTreeMap::new();
 
         for (i, t) in self.tracks.iter().enumerate() {
             self.id_to_index.insert(t.id.clone(), i);
+            let joined_genres = if t.genres.is_empty() {
+                t.genre.as_deref().unwrap_or("").to_ascii_lowercase()
+            } else {
+                t.genres.join(" ").to_ascii_lowercase()
+            };
             self.search_haystacks.push(format!(
                 "{}\0{}\0{}\0{}",
                 t.title.to_ascii_lowercase(),
                 t.artist.to_ascii_lowercase(),
                 t.album.to_ascii_lowercase(),
-                t.genre.as_deref().unwrap_or("").to_ascii_lowercase()
+                joined_genres
             ));
 
             stats.total_duration_secs += t.duration_secs.max(0.0);
@@ -149,22 +154,15 @@ impl LibraryIndex {
                 .entry(t.artist.to_ascii_lowercase())
                 .or_default()
                 .push(i);
-
-            if let Some(ref raw_genre) = t.genre {
-                for g in raw_genre
-                    .split([';', '/', ','])
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    let key = g.to_ascii_lowercase();
-                    genre_map
-                        .entry(key)
-                        .or_insert_with(|| (g.to_string(), Vec::new()))
-                        .1
-                        .push(i);
-                }
-            }
         }
+
+        let genre_inputs: Vec<(Option<&str>, &[String])> = self
+            .tracks
+            .iter()
+            .map(|t| (t.genre.as_deref(), t.genres.as_slice()))
+            .collect();
+        let (genre_buckets, no_genre_track_indices) =
+            crate::genre_taxonomy::build_genre_buckets(&genre_inputs);
 
         let mut albums: Vec<AlbumSummary> = album_map
             .into_values()
@@ -190,6 +188,14 @@ impl LibraryIndex {
                     .map(|&i| self.tracks[i].quality_tier)
                     .max_by_key(|q| q.rank())
                     .unwrap_or(QualityTier::Unknown);
+                let added_at = indices
+                    .iter()
+                    .map(|&i| self.tracks[i].added_at)
+                    .max()
+                    .unwrap_or(0);
+                let year = indices.iter().find_map(|&i| self.tracks[i].year);
+                let release_kind =
+                    crate::model::ReleaseKind::classify(indices.len(), total_duration_secs);
 
                 AlbumSummary {
                     name: first.album.clone(),
@@ -197,11 +203,13 @@ impl LibraryIndex {
                         .album_artist
                         .clone()
                         .unwrap_or_else(|| first.artist.clone()),
-                    year: first.year,
+                    year,
                     artwork_path,
                     track_indices: indices,
                     total_duration_secs,
                     best_quality,
+                    release_kind,
+                    added_at,
                 }
             })
             .collect();
@@ -211,18 +219,43 @@ impl LibraryIndex {
             .into_values()
             .map(|indices| {
                 let name = self.tracks[indices[0]].artist.clone();
+                let name_lc = name.to_ascii_lowercase();
                 let album_set: HashSet<&str> =
                     indices.iter().map(|&i| self.tracks[i].album.as_str()).collect();
                 let artwork_path = indices
                     .iter()
                     .find_map(|&i| self.tracks[i].artwork_path.clone());
                 let total_plays = indices.iter().map(|&i| self.tracks[i].play_count).sum();
+                let latest_added_at = indices
+                    .iter()
+                    .map(|&i| self.tracks[i].added_at)
+                    .max()
+                    .unwrap_or(0);
+                let is_main_artist = indices.iter().any(|&i| {
+                    let t = &self.tracks[i];
+                    if let Some(ref aa) = t.album_artist {
+                        let aa_lc = aa.to_ascii_lowercase();
+                        if aa_lc == name_lc || aa_lc.starts_with(&format!("{name_lc},")) {
+                            return true;
+                        }
+                    }
+                    let primary = t
+                        .artist
+                        .split([',', ';'])
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    primary == name_lc && !name_lc.contains("feat.") && !name_lc.contains("ft.")
+                });
                 ArtistSummary {
                     name,
                     track_indices: indices,
                     album_count: album_set.len(),
                     artwork_path,
                     total_plays,
+                    is_main_artist,
+                    latest_added_at,
                 }
             })
             .collect();
@@ -233,8 +266,8 @@ impl LibraryIndex {
                 .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
         });
 
-        let mut genres: Vec<GenreSummary> = genre_map
-            .into_values()
+        let mut genres: Vec<GenreSummary> = genre_buckets
+            .into_iter()
             .map(|(name, indices)| {
                 let artwork_path = indices
                     .iter()
@@ -263,6 +296,7 @@ impl LibraryIndex {
         self.albums = albums;
         self.artists = artists;
         self.genres = genres;
+        self.no_genre_track_indices = no_genre_track_indices;
         self.stats = stats;
         self.mixes = self.build_mixes();
     }

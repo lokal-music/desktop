@@ -42,14 +42,14 @@ pub fn invalidate_artwork_cache() {
 pub fn quality_badge(tier: QualityTier, p: ThemePalette) -> AnyElement {
     let (bg, border, fg) = p.quality_colors(tier);
     div()
-        .px(px(7.0))
+        .px(px(8.0))
         .py(px(2.0))
         .rounded(px(999.0))
         .bg(bg)
         .border_1()
         .border_color(border)
         .text_color(fg)
-        .text_size(px(10.0))
+        .text_size(px(11.0))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(tier.label())
         .into_any_element()
@@ -57,6 +57,17 @@ pub fn quality_badge(tier: QualityTier, p: ThemePalette) -> AnyElement {
 
 pub fn artwork_box(
     artwork_path: Option<&str>,
+    size_px: f32,
+    radius_px: f32,
+    tint: RgbColor,
+    p: ThemePalette,
+) -> AnyElement {
+    artwork_box_with_source(artwork_path, None, size_px, radius_px, tint, p)
+}
+
+pub fn artwork_box_with_source(
+    artwork_path: Option<&str>,
+    audio_path: Option<&str>,
     size_px: f32,
     radius_px: f32,
     tint: RgbColor,
@@ -72,13 +83,27 @@ pub fn artwork_box(
         .border_color(rgba(0xffffff1a))
         .bg(p.surface2);
 
+    if let Some(tex) = crate::artwork_cache::get_or_request(artwork_path, audio_path, size_px) {
+        return base
+            .child(
+                img(tex)
+                    .w(px(size_px))
+                    .h(px(size_px))
+                    .rounded(px(radius_px))
+                    .object_fit(ObjectFit::Cover),
+            )
+            .into_any_element();
+    }
+
     if let Some(path) = artwork_path {
         if cached_file_exists(path) {
+            let best_path = lokal_core::artwork::resolve_high_res_artwork_path(path);
             return base
                 .child(
-                    img(PathBuf::from(path))
+                    img(best_path)
                         .w(px(size_px))
                         .h(px(size_px))
+                        .rounded(px(radius_px))
                         .object_fit(ObjectFit::Cover),
                 )
                 .into_any_element();
@@ -121,14 +146,23 @@ pub fn mix_collage(
     accent: RgbColor,
     p: ThemePalette,
 ) -> AnyElement {
-    let valid: Vec<PathBuf> = artworks
+    let valid: Vec<String> = artworks
         .iter()
         .filter(|path| cached_file_exists(path))
-        .map(PathBuf::from)
         .take(4)
+        .cloned()
         .collect();
 
     let half = size_px / 2.0;
+
+    let tile = |path: &str, sz: f32| -> AnyElement {
+        if let Some(tex) = crate::artwork_cache::get_or_request(Some(path), None, sz) {
+            img(tex).w(px(sz)).h(px(sz)).object_fit(ObjectFit::Cover).into_any_element()
+        } else {
+            let best = lokal_core::artwork::resolve_high_res_artwork_path(path);
+            img(best).w(px(sz)).h(px(sz)).object_fit(ObjectFit::Cover).into_any_element()
+        }
+    };
 
     if valid.len() >= 4 {
         return div()
@@ -144,15 +178,15 @@ pub fn mix_collage(
                 div()
                     .flex()
                     .flex_row()
-                    .child(img(valid[0].clone()).w(px(half)).h(px(half)).object_fit(ObjectFit::Cover))
-                    .child(img(valid[1].clone()).w(px(half)).h(px(half)).object_fit(ObjectFit::Cover)),
+                    .child(tile(&valid[0], half))
+                    .child(tile(&valid[1], half)),
             )
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .child(img(valid[2].clone()).w(px(half)).h(px(half)).object_fit(ObjectFit::Cover))
-                    .child(img(valid[3].clone()).w(px(half)).h(px(half)).object_fit(ObjectFit::Cover)),
+                    .child(tile(&valid[2], half))
+                    .child(tile(&valid[3], half)),
             )
             .into_any_element();
     }
@@ -165,7 +199,7 @@ pub fn mix_collage(
             .overflow_hidden()
             .border_1()
             .border_color(rgba(0xffffff18))
-            .child(img(first).w(px(size_px)).h(px(size_px)).object_fit(ObjectFit::Cover))
+            .child(tile(&first, size_px))
             .into_any_element();
     }
 
@@ -262,7 +296,7 @@ pub fn spectrum_bars(
             div()
                 .w(px(bar_width))
                 .h(px(h))
-                .rounded(px(2.0))
+                .rounded(px(4.0))
                 .bg(color),
         );
     }
@@ -311,7 +345,7 @@ pub fn pill_button(label: impl Into<String>, active: bool, p: ThemePalette) -> g
     let label = label.into();
     let d = div()
         .px(px(12.0))
-        .py(px(5.0))
+        .py(px(4.0))
         .rounded(px(999.0))
         .text_size(px(12.0))
         .font_weight(if active {
@@ -538,7 +572,7 @@ pub fn eq_response_curve(db_points: &[f32], height_px: f32, accent: gpui::Rgba, 
         .relative()
         .w_full()
         .h(px(height_px))
-        .rounded(px(10.0))
+        .rounded(px(12.0))
         .bg(p.bg)
         .border_1()
         .border_color(p.border)
@@ -546,8 +580,8 @@ pub fn eq_response_curve(db_points: &[f32], height_px: f32, accent: gpui::Rgba, 
         .flex()
         .flex_row()
         .items_center()
-        .px(px(6.0))
-        .gap(px(1.5));
+        .px(px(8.0))
+        .gap(px(2.0));
 
     // Zero-dB center line
     row = row.child(
@@ -586,6 +620,175 @@ pub fn eq_response_curve(db_points: &[f32], height_px: f32, accent: gpui::Rgba, 
         );
     }
     row.into_any_element()
+}
+
+/// Aspect-ratio-preserving rectangular artwork box (e.g. 16:9 YouTube video thumbnails).
+pub fn artwork_rect_box(
+    artwork_url: Option<&str>,
+    w_px: f32,
+    h_px: f32,
+    radius_px: f32,
+    tint: RgbColor,
+    p: ThemePalette,
+) -> AnyElement {
+    let base = div()
+        .w(px(w_px))
+        .h(px(h_px))
+        .flex_shrink_0()
+        .rounded(px(radius_px))
+        .overflow_hidden()
+        .bg(p.surface2);
+
+    if let Some(tex) = crate::artwork_cache::get_or_request(artwork_url, None, w_px.max(h_px)) {
+        return base
+            .child(
+                img(tex)
+                    .w(px(w_px))
+                    .h(px(h_px))
+                    .rounded(px(radius_px))
+                    .object_fit(ObjectFit::Cover),
+            )
+            .into_any_element();
+    }
+
+    if let Some(path) = artwork_url {
+        if !path.starts_with("http://") && !path.starts_with("https://") && cached_file_exists(path) {
+            return base
+                .child(
+                    img(lokal_core::artwork::resolve_high_res_artwork_path(path))
+                        .w(px(w_px))
+                        .h(px(h_px))
+                        .rounded(px(radius_px))
+                        .object_fit(ObjectFit::Cover),
+                )
+                .into_any_element();
+        }
+    }
+
+    base.bg(mix_card_gradient(tint))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(crate::icons::icon(crate::icons::DISC, (h_px * 0.30).clamp(18.0, 42.0), rgba(0xffffff66)))
+        .into_any_element()
+}
+
+/// 1:1 Electron `PlaylistCover.jsx`: renders Liked Songs heart, custom playlist
+/// cover photo, 2x2 mosaic of up to 4 distinct track covers, single full cover, or placeholder.
+pub fn playlist_cover_box(
+    cover_path: Option<&str>,
+    track_artworks: &[String],
+    size_px: f32,
+    radius_px: f32,
+    is_liked: bool,
+    tint: RgbColor,
+    p: ThemePalette,
+) -> AnyElement {
+    if is_liked {
+        return div()
+            .w(px(size_px))
+            .h(px(size_px))
+            .flex_shrink_0()
+            .rounded(px(radius_px))
+            .bg(p.accent_dim)
+            .border_1()
+            .border_color(p.border)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(crate::icons::icon(
+                crate::icons::HEART_FILLED,
+                (size_px * 0.42).max(12.0),
+                p.accent,
+            ))
+            .into_any_element();
+    }
+
+    if let Some(cp) = cover_path.filter(|s| !s.trim().is_empty()) {
+        return artwork_box(Some(cp), size_px, radius_px, tint, p);
+    }
+
+    let mut distinct: Vec<&str> = Vec::with_capacity(4);
+    for a in track_artworks {
+        if a.is_empty() || distinct.contains(&a.as_str()) {
+            continue;
+        }
+        distinct.push(a.as_str());
+        if distinct.len() == 4 {
+            break;
+        }
+    }
+
+    if distinct.is_empty() {
+        return div()
+            .w(px(size_px))
+            .h(px(size_px))
+            .flex_shrink_0()
+            .rounded(px(radius_px))
+            .bg(p.surface2)
+            .border_1()
+            .border_color(rgba(0xffffff1a))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(crate::icons::icon(
+                crate::icons::LIST_MUSIC,
+                (size_px * 0.40).max(12.0),
+                p.muted,
+            ))
+            .into_any_element();
+    }
+
+    if distinct.len() < 4 {
+        return artwork_box(Some(distinct[0]), size_px, radius_px, tint, p);
+    }
+
+    let cell = size_px * 0.5;
+    let tile = |art: &str| -> AnyElement {
+        if let Some(tex) = crate::artwork_cache::get_or_request(Some(art), None, cell) {
+            img(tex)
+                .w(px(cell))
+                .h(px(cell))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element()
+        } else {
+            div()
+                .w(px(cell))
+                .h(px(cell))
+                .bg(p.surface2)
+                .into_any_element()
+        }
+    };
+
+    div()
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink_0()
+        .rounded(px(radius_px))
+        .overflow_hidden()
+        .border_1()
+        .border_color(rgba(0xffffff1a))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .w_full()
+                .h(px(cell))
+                .flex()
+                .flex_row()
+                .child(tile(distinct[0]))
+                .child(tile(distinct[1])),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(cell))
+                .flex()
+                .flex_row()
+                .child(tile(distinct[2]))
+                .child(tile(distinct[3])),
+        )
+        .into_any_element()
 }
 
 /// Marquee horizontal scroll offset helper matching Electron's `MarqueeText.jsx`.

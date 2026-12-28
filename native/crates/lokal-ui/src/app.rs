@@ -22,7 +22,7 @@ use lokal_core::online::{
 };
 use lokal_core::playlists::{SmartPlaylistKind, export_m3u8, import_m3u_matching};
 use lokal_core::queue::{PlayQueue, ShuffleContext};
-use lokal_core::radio::{RADIO_GENRES, fetch_stations};
+use lokal_core::radio::RADIO_GENRES;
 use lokal_core::recap::{PlayHistoryRow, RecapPeriod, RecapReport, build_recap};
 use lokal_core::remote_server::{
     RemoteAlbumSummary, RemoteArtistSummary, RemoteCommand, RemoteConfig, RemoteLyricLine,
@@ -51,6 +51,7 @@ include!(concat!(env!("OUT_DIR"), "/embedded_icon.rs"));
 pub enum NavPage {
     Home,
     Library,
+    Search,
     Online,
     Recap,
     Albums,
@@ -59,14 +60,36 @@ pub enum NavPage {
     ArtistDetail(usize),
     Genres,
     GenreDetail(usize),
+    NoGenreDetail,
+    Videos,
     Radio,
     CastRemote,
     Liked,
     SmartPlaylist(SmartPlaylistKind),
     Playlist(String),
+    ProviderPlaylist {
+        provider: lokal_core::provider_playlists::ProviderKind,
+        id: String,
+    },
     AudioQuality,
     EngineEq,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchScope {
+    All,
+    Local,
+    Online,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchCategory {
+    All,
+    Songs,
+    Artists,
+    Albums,
+    Lyrics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +132,26 @@ pub enum InspectorTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SideCardView {
+    Info,
+    Lyrics,
+    Visualization,
+}
+
+/// Mirrors Electron `src/sideCardView.js`:
+/// Visualization persists across track changes; Info/Lyrics select Lyrics
+/// when the new track has lyric lines, and Info otherwise.
+pub fn side_card_view_after_track_change(prev: SideCardView, has_lyrics: bool) -> SideCardView {
+    if prev == SideCardView::Visualization {
+        SideCardView::Visualization
+    } else if has_lyrics {
+        SideCardView::Lyrics
+    } else {
+        SideCardView::Info
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FullscreenMode {
     None,
     Player,
@@ -117,34 +160,73 @@ pub enum FullscreenMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FullscreenSplitPanel {
+    None,
+    Lyrics,
+    Queue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RadioTab {
+    Catalog,
+    Explore,
+    Favorites,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoFilter {
+    All,
+    Saved,
+    Downloaded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoLyricsMode {
+    Off,
+    Subtitles,
+    SidePanel,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveMusicVideo {
+    pub meta: lokal_core::music_video::MusicVideoMeta,
+    pub source: Option<String>,
+    pub is_local: bool,
+    pub user_offset_secs: f64,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub downloading: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisualizerStyle {
+    MilkDrop,
     SpectrumBars,
     MirroredWaves,
     Anomaly,
     Lightning,
-    MilkDrop,
     OrbitalPulse,
     PrismMatrix,
 }
 
 impl VisualizerStyle {
     pub const ALL: [Self; 7] = [
+        Self::MilkDrop,
         Self::SpectrumBars,
         Self::MirroredWaves,
         Self::Anomaly,
         Self::Lightning,
-        Self::MilkDrop,
         Self::OrbitalPulse,
         Self::PrismMatrix,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::MilkDrop => "MilkDrop",
             Self::SpectrumBars => "Spectrum",
             Self::MirroredWaves => "Waves",
             Self::Anomaly => "Anomaly",
             Self::Lightning => "Lightning",
-            Self::MilkDrop => "MilkDrop",
             Self::OrbitalPulse => "Orbital",
             Self::PrismMatrix => "Prism LED",
         }
@@ -158,6 +240,17 @@ pub enum TextInputTarget {
     SettingsSearch,
     RemoteDeviceName,
     NewPlaylist,
+    GenreSearch,
+    VideoSearch,
+    AlbumsSearch,
+    ArtistsSearch,
+    PlaylistNameEdit,
+    PlaylistDescEdit,
+    PlaylistInSearch,
+    LyricsSearchTitle,
+    LyricsSearchArtist,
+    FollowedArtistsSearch,
+    FollowedImportToken,
     RadioSearch,
     OnlineSearch,
     PasteLink,
@@ -292,6 +385,9 @@ pub struct LokalApp {
     pub db: LokalDb,
     pub library: LibraryIndex,
     pub playlists: Vec<Playlist>,
+    pub user_profile: Option<lokal_core::db::UserProfile>,
+    pub home_recent_indices: Vec<usize>,
+    pub home_suggested_indices: Vec<usize>,
     pub play_history: Vec<PlayHistoryRow>,
     pub settings: AppSettings,
     pub artwork: ArtworkPipeline,
@@ -313,8 +409,12 @@ pub struct LokalApp {
     pub settings_search: String,
     pub inspector_open: bool,
     pub inspector_tab: InspectorTab,
+    pub side_card_view: SideCardView,
+    pub side_card_auto_select_track_id: Option<String>,
     pub fullscreen: FullscreenMode,
     pub visualizer_style: VisualizerStyle,
+    pub milkdrop_engine: crate::milkdrop::MilkDropEngine,
+    pub milkdrop_last_track_idx: Option<usize>,
     pub theme: ThemeKind,
 
     pub input_target: TextInputTarget,
@@ -324,6 +424,37 @@ pub struct LokalApp {
     pub sort_order: SortOrder,
     pub filtered_tracks: Vec<usize>,
     pub library_scroll: UniformListScrollHandle,
+    pub home_scroll: ScrollHandle,
+    pub albums_scroll: UniformListScrollHandle,
+    pub artists_scroll: UniformListScrollHandle,
+    pub genres_scroll: ScrollHandle,
+    pub radio_scroll: ScrollHandle,
+    pub videos_scroll: ScrollHandle,
+    pub search_scroll: ScrollHandle,
+    pub settings_scroll: ScrollHandle,
+    pub recap_scroll: ScrollHandle,
+    pub quality_scroll: ScrollHandle,
+    pub engine_scroll: ScrollHandle,
+    pub sidebar_playlists_scroll: ScrollHandle,
+    pub insp_details_scroll: ScrollHandle,
+    pub insp_queue_scroll: ScrollHandle,
+    pub home_smooth: crate::smooth_scroll::SmoothScrollState,
+    pub library_smooth: crate::smooth_scroll::SmoothScrollState,
+    pub albums_smooth: crate::smooth_scroll::SmoothScrollState,
+    pub artists_smooth: crate::smooth_scroll::SmoothScrollState,
+    pub genres_smooth: crate::smooth_scroll::SmoothScrollState,
+    pub radio_smooth: crate::smooth_scroll::SmoothScrollState,
+    pub videos_smooth: crate::smooth_scroll::SmoothScrollState,
+    pub search_smooth: crate::smooth_scroll::SmoothScrollState,
+    pub settings_smooth: crate::smooth_scroll::SmoothScrollState,
+    pub recap_smooth: crate::smooth_scroll::SmoothScrollState,
+    pub quality_smooth: crate::smooth_scroll::SmoothScrollState,
+    pub engine_smooth: crate::smooth_scroll::SmoothScrollState,
+    pub sidebar_playlists_smooth: crate::smooth_scroll::SmoothScrollState,
+    pub insp_details_smooth: crate::smooth_scroll::SmoothScrollState,
+    pub insp_queue_smooth: crate::smooth_scroll::SmoothScrollState,
+    pub last_ui_anim_frame: Option<Instant>,
+    pub main_content_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 
     pub current_track_index: Option<usize>,
     pub active_station: Option<RadioStation>,
@@ -333,7 +464,44 @@ pub struct LokalApp {
     pub lyrics_loading: bool,
     lyrics_rx: Option<Receiver<(String, Option<(LyricsDocument, String)>)>>,
     pub insp_lyrics_scroll: ScrollHandle,
+    pub insp_card_lyrics_scroll: ScrollHandle,
     pub fs_lyrics_scroll: ScrollHandle,
+    pub insp_lyrics_anim: crate::lyrics_view::LyricsScrollState,
+    pub insp_card_lyrics_anim: crate::lyrics_view::LyricsScrollState,
+    pub fs_lyrics_anim: crate::lyrics_view::LyricsScrollState,
+    pub lyrics_search_open: bool,
+    pub lyrics_source_menu_open: bool,
+    pub lyrics_search_title: String,
+    pub lyrics_search_artist: String,
+    pub lyrics_search_loading: bool,
+    pub lyrics_search_results: Vec<lokal_core::lyrics::LrcLibCandidate>,
+    lyrics_search_rx: Option<Receiver<Vec<lokal_core::lyrics::LrcLibCandidate>>>,
+    pub genre_search: String,
+    pub albums_search: String,
+    pub artists_search: String,
+    pub playlist_in_search: String,
+    pub show_playlist_settings_modal: bool,
+    pub playlist_edit_id: Option<String>,
+    pub playlist_edit_name: String,
+    pub playlist_edit_desc: String,
+    pub playlist_sort_mode: String,
+
+    // Phase 6: Unified Online Search & Global Catalogue
+    pub search_scope: SearchScope,
+    pub search_category: SearchCategory,
+    pub global_catalogue: lokal_core::online::GlobalCatalogueResult,
+    pub global_catalogue_loading: bool,
+    pub last_global_query: String,
+    global_catalogue_rx: Option<Receiver<(String, Result<lokal_core::online::GlobalCatalogueResult, String>)>>,
+
+    // Phase 7: Spotify & YouTube Music sidebar playlists
+    pub spotify_playlists: Vec<lokal_core::provider_playlists::ProviderPlaylist>,
+    pub youtube_playlists: Vec<lokal_core::provider_playlists::ProviderPlaylist>,
+    pub provider_playlist_tracks: HashMap<String, Vec<lokal_core::provider_playlists::ProviderPlaylistTrack>>,
+    pub provider_tracks_loading: bool,
+    pub show_hidden_provider_playlists: bool,
+    pub hidden_provider_playlists: std::collections::HashSet<String>,
+    provider_tracks_rx: Option<Receiver<(String, Result<Vec<lokal_core::provider_playlists::ProviderPlaylistTrack>, String>)>>,
     last_scrolled_lyric_line: Option<usize>,
     scrobbled_current_track: bool,
 
@@ -351,7 +519,20 @@ pub struct LokalApp {
     pub show_downloads_popover: bool,
     pub show_pipeline_modal: bool,
     pub show_autoeq_modal: bool,
+    pub show_followed_artists_modal: bool,
+    pub show_online_album_modal: bool,
     pub show_search_history: bool,
+    pub followed_artists_search: String,
+    pub followed_import_service: Option<String>,
+    pub followed_import_token: String,
+    pub followed_import_busy: bool,
+    pub followed_import_error: Option<String>,
+    followed_import_rx: Option<Receiver<(String, Result<Vec<String>, String>)>>,
+    pub saved_releases: Option<lokal_core::releases::SavedReleases>,
+    pub releases_checking: Option<(usize, usize, usize)>,
+    releases_cancel: Option<Arc<AtomicBool>>,
+    releases_rx: Option<Receiver<lokal_core::releases::ReleaseCheckUpdate>>,
+    pub release_menu_open: Option<usize>,
     pub autoeq_search: String,
     pub sidebar_more_open: bool,
     pub playlist_filter_open: bool,
@@ -377,7 +558,14 @@ pub struct LokalApp {
     pub cover_flow_flipped: bool,
     pub cover_flow_drag_last_x: Option<f32>,
     pub cover_flow_drag_total: f32,
+    pub cover_flow_drag_samples: Vec<lokal_core::cover_flow::VelocitySample>,
     pub cover_flow_last_tick: Option<Instant>,
+    pub cover_flow_wheel_last_at: Option<Instant>,
+    pub cover_flow_perf_prev_frame: Option<Instant>,
+    pub cover_flow_last_ready_rev: u64,
+    pub backdrop_last_ready_rev: u64,
+    pub last_artwork_rev: u64,
+    pub last_milkdrop_rev: u64,
     pub cover_flow_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 
     // Flow mood engine state
@@ -412,12 +600,19 @@ pub struct LokalApp {
     pub recap_report: RecapReport,
 
     // Internet Radio state
+    pub radio_tab: RadioTab,
     pub radio_genre: String,
+    pub radio_country: String,
+    pub radio_lossless_only: bool,
     pub radio_search: String,
+    pub user_radio_catalog: Vec<RadioStation>,
     pub radio_stations: Vec<RadioStation>,
+    pub radio_now_playing: HashMap<String, lokal_core::radio::RadioNowPlaying>,
     pub radio_loading: bool,
     pub radio_show_favorites: bool,
     radio_rx: Option<Receiver<Result<Vec<RadioStation>, String>>>,
+    radio_np_rx: Option<Receiver<Vec<(String, lokal_core::radio::RadioNowPlaying)>>>,
+    radio_np_last_poll: Option<Instant>,
 
     // Online Search, Addons & Persistent Concurrent Downloader state
     pub ytdlp_installed: bool,
@@ -460,6 +655,27 @@ pub struct LokalApp {
     video_rx: Option<Receiver<(String, Option<lokal_core::music_video::MusicVideoMatch>)>>,
     pub fs_last_activity: Instant,
     pub fs_split_lyrics: bool,
+    pub fs_split_panel: FullscreenSplitPanel,
+    pub fs_show_details: bool,
+    pub fs_auto_lyrics: bool,
+    pub fs_cover_hovered: bool,
+    pub fs_playlist_picker_open: bool,
+    pub fs_cover_last_click: Option<Instant>,
+    pub downloaded_videos: Vec<lokal_core::music_video::DownloadedMusicVideo>,
+    pub saved_videos: Vec<lokal_core::music_video::SavedMusicVideo>,
+    pub video_filter: VideoFilter,
+    pub video_search: String,
+    pub show_music_video: bool,
+    pub active_video: Option<ActiveMusicVideo>,
+    pub video_lyrics_mode: VideoLyricsMode,
+    pub video_decoder: crate::video_player::MusicVideoDecoder,
+    pub video_hover_preview: crate::video_player::HoverVideoPreview,
+    pub library_video_scan_busy: bool,
+    library_video_scan_rx: Option<Receiver<Vec<(String, lokal_core::music_video::MusicVideoMeta)>>>,
+    pub video_controls_hovered: bool,
+    pub last_video_rev: u64,
+    video_stream_rx: Option<Receiver<(String, Result<String, String>)>>,
+    video_download_rx: Option<Receiver<Result<lokal_core::music_video::DownloadedMusicVideo, String>>>,
     pub discovery_provider: lokal_core::discovery::DiscoveryProvider,
     pub discovery_feed: Option<lokal_core::discovery::DiscoveryFeed>,
     pub discovery_loading: bool,
@@ -528,6 +744,31 @@ mod file_picker_tests {
     }
 }
 
+#[cfg(test)]
+mod side_card_tests {
+    use super::*;
+
+    #[test]
+    fn side_card_auto_select_matches_electron_rules() {
+        assert_eq!(
+            side_card_view_after_track_change(SideCardView::Info, true),
+            SideCardView::Lyrics
+        );
+        assert_eq!(
+            side_card_view_after_track_change(SideCardView::Lyrics, false),
+            SideCardView::Info
+        );
+        assert_eq!(
+            side_card_view_after_track_change(SideCardView::Visualization, true),
+            SideCardView::Visualization
+        );
+        assert_eq!(
+            side_card_view_after_track_change(SideCardView::Visualization, false),
+            SideCardView::Visualization
+        );
+    }
+}
+
 impl LokalApp {
     pub fn new(mut payload: StartupPayload, window: &mut Window, cx: &mut Context<Self>) -> Self {
         payload.telemetry.window_open_ms =
@@ -561,13 +802,22 @@ impl LokalApp {
             watcher.watch_folders(&payload.music_folders);
         }
 
-        let remote_device_id = format!("lokal-desktop-{}", uuid::Uuid::new_v4());
+        let user_profile = payload.db.load_primary_user();
+        let active_user_id = user_profile
+            .as_ref()
+            .map(|u| u.id.clone())
+            .unwrap_or_else(|| "guest".to_string());
+        let remote_device_id = lokal_core::link_v2::LinkStore::open(&payload.db.paths.db_path)
+            .map(|s| s.desktop_id())
+            .unwrap_or_else(|_| format!("lokal-desktop-{}", uuid::Uuid::new_v4()));
         let remote_cfg = RemoteConfig {
             device_id: remote_device_id.clone(),
             device_name: payload.settings.remote_device_name.clone(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             require_pin: payload.settings.remote_require_pin,
             pin: payload.settings.remote_pin.clone(),
+            db_path: Some(payload.db.paths.db_path.clone()),
+            active_user_id,
         };
         let remote_server = if payload.settings.remote_server_enabled {
             RemoteServer::start_with_config(payload.settings.remote_port, remote_cfg).ok()
@@ -588,17 +838,32 @@ impl LokalApp {
 
         let eq_enabled = payload.settings.eq_enabled;
         let eq_gains = payload.settings.eq_gains;
-        let inspector_open = payload.settings.inspector_open;
+        // Match Electron (`showRightSidebar: false`): always start closed on boot.
+        let inspector_open = false;
         let sidebar_collapsed = payload.settings.sidebar_collapsed;
         let ytdlp_installed = ytdlp_available();
+        let downloaded_videos = payload.db.load_downloaded_music_videos();
+        let saved_videos = payload.db.load_saved_music_videos();
         let (download_tx, download_rx) = mpsc::channel();
         let (cast_action_tx, cast_action_rx) = mpsc::channel();
 
+        let user_radio_catalog = lokal_core::radio::load_user_radio_catalog(&payload.db);
+        let initial_radio_tab = if user_radio_catalog.is_empty() {
+            RadioTab::Explore
+        } else {
+            RadioTab::Catalog
+        };
+        let provider_snap = lokal_core::provider_playlists::electron_profile_dir()
+            .map(|dir| lokal_core::provider_playlists::load_cached_provider_playlists(&dir))
+            .unwrap_or_default();
         let mut app = Self {
             focus_handle,
             db: payload.db,
             library,
             playlists: payload.playlists,
+            user_profile,
+            home_recent_indices: Vec::new(),
+            home_suggested_indices: Vec::new(),
             play_history: payload.play_history,
             settings: payload.settings,
             artwork: ArtworkPipeline::new(thumb_dir),
@@ -620,8 +885,12 @@ impl LokalApp {
             settings_search: String::new(),
             inspector_open,
             inspector_tab: InspectorTab::Details,
+            side_card_view: SideCardView::Info,
+            side_card_auto_select_track_id: None,
             fullscreen: FullscreenMode::None,
-            visualizer_style: VisualizerStyle::SpectrumBars,
+            visualizer_style: VisualizerStyle::MilkDrop,
+            milkdrop_engine: crate::milkdrop::MilkDropEngine::new(),
+            milkdrop_last_track_idx: None,
             theme,
 
             input_target: TextInputTarget::None,
@@ -631,6 +900,37 @@ impl LokalApp {
             sort_order: SortOrder::RecentlyAdded,
             filtered_tracks: Vec::new(),
             library_scroll: UniformListScrollHandle::new(),
+            home_scroll: ScrollHandle::new(),
+            albums_scroll: UniformListScrollHandle::new(),
+            artists_scroll: UniformListScrollHandle::new(),
+            genres_scroll: ScrollHandle::new(),
+            radio_scroll: ScrollHandle::new(),
+            videos_scroll: ScrollHandle::new(),
+            search_scroll: ScrollHandle::new(),
+            settings_scroll: ScrollHandle::new(),
+            recap_scroll: ScrollHandle::new(),
+            quality_scroll: ScrollHandle::new(),
+            engine_scroll: ScrollHandle::new(),
+            sidebar_playlists_scroll: ScrollHandle::new(),
+            insp_details_scroll: ScrollHandle::new(),
+            insp_queue_scroll: ScrollHandle::new(),
+            home_smooth: crate::smooth_scroll::SmoothScrollState::new(),
+            library_smooth: crate::smooth_scroll::SmoothScrollState::new(),
+            albums_smooth: crate::smooth_scroll::SmoothScrollState::new(),
+            artists_smooth: crate::smooth_scroll::SmoothScrollState::new(),
+            genres_smooth: crate::smooth_scroll::SmoothScrollState::new(),
+            radio_smooth: crate::smooth_scroll::SmoothScrollState::new(),
+            videos_smooth: crate::smooth_scroll::SmoothScrollState::new(),
+            search_smooth: crate::smooth_scroll::SmoothScrollState::new(),
+            settings_smooth: crate::smooth_scroll::SmoothScrollState::new(),
+            recap_smooth: crate::smooth_scroll::SmoothScrollState::new(),
+            quality_smooth: crate::smooth_scroll::SmoothScrollState::new(),
+            engine_smooth: crate::smooth_scroll::SmoothScrollState::new(),
+            sidebar_playlists_smooth: crate::smooth_scroll::SmoothScrollState::new(),
+            insp_details_smooth: crate::smooth_scroll::SmoothScrollState::new(),
+            insp_queue_smooth: crate::smooth_scroll::SmoothScrollState::new(),
+            last_ui_anim_frame: None,
+            main_content_bounds: Rc::new(Cell::new(None)),
 
             current_track_index: None,
             active_station: None,
@@ -640,7 +940,40 @@ impl LokalApp {
             lyrics_loading: false,
             lyrics_rx: None,
             insp_lyrics_scroll: ScrollHandle::new(),
+            insp_card_lyrics_scroll: ScrollHandle::new(),
             fs_lyrics_scroll: ScrollHandle::new(),
+            insp_lyrics_anim: crate::lyrics_view::LyricsScrollState::default(),
+            insp_card_lyrics_anim: crate::lyrics_view::LyricsScrollState::default(),
+            fs_lyrics_anim: crate::lyrics_view::LyricsScrollState::default(),
+            lyrics_search_open: false,
+            lyrics_source_menu_open: false,
+            lyrics_search_title: String::new(),
+            lyrics_search_artist: String::new(),
+            lyrics_search_loading: false,
+            lyrics_search_results: Vec::new(),
+            lyrics_search_rx: None,
+            genre_search: String::new(),
+            albums_search: String::new(),
+            artists_search: String::new(),
+            playlist_in_search: String::new(),
+            show_playlist_settings_modal: false,
+            playlist_edit_id: None,
+            playlist_edit_name: String::new(),
+            playlist_edit_desc: String::new(),
+            playlist_sort_mode: "manual".to_string(),
+            search_scope: SearchScope::All,
+            search_category: SearchCategory::All,
+            global_catalogue: lokal_core::online::GlobalCatalogueResult::default(),
+            global_catalogue_loading: false,
+            last_global_query: String::new(),
+            global_catalogue_rx: None,
+            spotify_playlists: provider_snap.spotify,
+            youtube_playlists: provider_snap.youtube,
+            provider_playlist_tracks: provider_snap.tracks,
+            provider_tracks_loading: false,
+            show_hidden_provider_playlists: false,
+            hidden_provider_playlists: std::collections::HashSet::new(),
+            provider_tracks_rx: None,
             last_scrolled_lyric_line: None,
             scrobbled_current_track: false,
 
@@ -660,7 +993,20 @@ impl LokalApp {
             show_downloads_popover: false,
             show_pipeline_modal: false,
             show_autoeq_modal: false,
+            show_followed_artists_modal: false,
+            show_online_album_modal: false,
             show_search_history: false,
+            followed_artists_search: String::new(),
+            followed_import_service: None,
+            followed_import_token: String::new(),
+            followed_import_busy: false,
+            followed_import_error: None,
+            followed_import_rx: None,
+            saved_releases: None,
+            releases_checking: None,
+            releases_cancel: None,
+            releases_rx: None,
+            release_menu_open: None,
             autoeq_search: String::new(),
             sidebar_more_open: false,
             playlist_filter_open: false,
@@ -684,7 +1030,14 @@ impl LokalApp {
             cover_flow_flipped: false,
             cover_flow_drag_last_x: None,
             cover_flow_drag_total: 0.0,
+            cover_flow_drag_samples: Vec::with_capacity(8),
             cover_flow_last_tick: None,
+            cover_flow_wheel_last_at: None,
+            cover_flow_perf_prev_frame: None,
+            cover_flow_last_ready_rev: 0,
+            backdrop_last_ready_rev: 0,
+            last_artwork_rev: 0,
+            last_milkdrop_rev: 0,
             cover_flow_bounds: Rc::new(Cell::new(None)),
             flow_active: false,
             flow_preview_indices: Vec::new(),
@@ -706,12 +1059,19 @@ impl LokalApp {
             recap_period: RecapPeriod::Month,
             recap_report,
 
+            radio_tab: initial_radio_tab,
             radio_genre: RADIO_GENRES[0].to_string(),
+            radio_country: String::new(),
+            radio_lossless_only: false,
             radio_search: String::new(),
+            user_radio_catalog,
             radio_stations: Vec::new(),
+            radio_now_playing: HashMap::new(),
             radio_loading: false,
             radio_show_favorites: false,
             radio_rx: None,
+            radio_np_rx: None,
+            radio_np_last_poll: None,
 
             ytdlp_installed,
             online_source: OnlineSource::All,
@@ -750,6 +1110,27 @@ impl LokalApp {
             video_rx: None,
             fs_last_activity: Instant::now(),
             fs_split_lyrics: false,
+            fs_split_panel: FullscreenSplitPanel::None,
+            fs_show_details: true,
+            fs_auto_lyrics: false,
+            fs_cover_hovered: false,
+            fs_playlist_picker_open: false,
+            fs_cover_last_click: None,
+            downloaded_videos,
+            saved_videos,
+            video_filter: VideoFilter::All,
+            video_search: String::new(),
+            show_music_video: false,
+            active_video: None,
+            video_lyrics_mode: VideoLyricsMode::Subtitles,
+            video_decoder: crate::video_player::MusicVideoDecoder::new(),
+            video_hover_preview: crate::video_player::HoverVideoPreview::new(),
+            library_video_scan_busy: false,
+            library_video_scan_rx: None,
+            video_controls_hovered: true,
+            last_video_rev: 0,
+            video_stream_rx: None,
+            video_download_rx: None,
             discovery_provider: lokal_core::discovery::DiscoveryProvider::ListenBrainz,
             discovery_feed: None,
             discovery_loading: false,
@@ -794,20 +1175,35 @@ impl LokalApp {
         };
 
         app.recompute_filtered_tracks();
+        app.rebuild_home_caches();
         app.refresh_cover_flow_picks();
         app.recompute_flow_preview();
         app.discovery_feed = lokal_core::discovery::load_cached_feed(&app.db, app.discovery_provider);
+        app.saved_releases = lokal_core::releases::load_saved_releases(&app.db);
+        // One-time seed of followed artists from local library (respecting Electron discovery_hidden_artists)
+        if !app.settings.followed_artists_ready && !app.library.artists.is_empty() {
+            if app.settings.followed_artists.is_empty() {
+                let hidden_set: std::collections::HashSet<String> = app
+                    .db
+                    .get_setting("discovery_hidden_artists")
+                    .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|n| lokal_core::releases::discovery_artist_key(&n))
+                    .collect();
+                for a in &app.library.artists {
+                    let k = lokal_core::releases::discovery_artist_key(&a.name);
+                    if !k.is_empty() && !hidden_set.contains(&k) {
+                        app.settings.followed_artists.push(a.name.clone());
+                    }
+                }
+            }
+            app.settings.followed_artists_ready = true;
+            app.save_settings();
+        }
         app.db_backups = lokal_core::backup::list_backups(&app.db.paths);
         app.sync_remote_library();
         app.sync_remote_devices();
-
-        if app.telemetry.existing_db_attached && !app.library.tracks.is_empty() {
-            app.toast(format!(
-                "Loaded {} tracks from existing Lokal library in {:.0} ms",
-                app.library.tracks.len(),
-                app.telemetry.db_load_ms
-            ));
-        }
 
         // Adaptive background ticker (16ms while animating at 60fps, 33ms playing, 80ms busy, 200ms idle)
         cx.spawn(async move |this, cx| {
@@ -822,11 +1218,22 @@ impl LokalApp {
                         let target_insp = if app.inspector_open { 1.0 } else { 0.0 };
                         let anim = app.cover_flow_target.is_some()
                             || app.cover_flow_drag_last_x.is_some()
+                            || app.cover_flow_wheel_last_at.is_some()
                             || (app.inspector_anim - target_insp).abs() > 0.005
                             || (app.sidebar_anim_width - target_sb).abs() > 0.5
                             || app.page_fade_anim < 0.995
-                            || app.like_burst_progress() > 0.0;
-                        let play = app.snapshot.status == PlaybackStatus::Playing;
+                            || app.like_burst_progress() > 0.0
+                            || crate::cover_flow_view::ready_revision() != app.cover_flow_last_ready_rev
+                            || crate::backdrop::ready_revision() != app.backdrop_last_ready_rev
+                            || crate::artwork_cache::ready_revision() != app.last_artwork_rev
+                            || crate::milkdrop::ready_revision() != app.last_milkdrop_rev;
+                        let milkdrop_live = (app.fullscreen == FullscreenMode::Visualizer
+                            && app.visualizer_style == VisualizerStyle::MilkDrop)
+                            || (app.inspector_open
+                                && app.inspector_tab == InspectorTab::Details
+                                && app.side_card_view == SideCardView::Visualization
+                                && app.fullscreen == FullscreenMode::None);
+                        let play = app.snapshot.status == PlaybackStatus::Playing || milkdrop_live;
                         let b = app.scan_progress.is_some()
                             || app.spectral_progress.is_some()
                             || app.batch_lyrics_progress.is_some()
@@ -916,6 +1323,18 @@ impl LokalApp {
             self.show_search_history = false;
             changed = true;
         }
+        if self.lyrics_source_menu_open {
+            self.lyrics_source_menu_open = false;
+            changed = true;
+        }
+        if self.fs_playlist_picker_open {
+            self.fs_playlist_picker_open = false;
+            changed = true;
+        }
+        if self.release_menu_open.is_some() {
+            self.release_menu_open = None;
+            changed = true;
+        }
         if changed {
             cx.notify();
         }
@@ -977,46 +1396,136 @@ impl LokalApp {
                 crate::theme::lerp_rgb(self.displayed_dominant, self.current_dominant, 0.14);
         }
 
-        // Smooth 60fps panel slide & page fade transitions
+        // Smooth UI transitions are driven by vsync `window.request_animation_frame()` in `render()`.
         let mut needs_anim_notify = false;
-        let target_sb = if self.settings.sidebar_collapsed {
-            64.0
-        } else {
-            216.0
-        };
-        if (self.sidebar_anim_width - target_sb).abs() > 0.5 {
-            self.sidebar_anim_width += (target_sb - self.sidebar_anim_width) * 0.24;
-            needs_anim_notify = true;
-        } else {
-            self.sidebar_anim_width = target_sb;
-        }
-        let target_insp = if self.inspector_open { 1.0 } else { 0.0 };
-        if (self.inspector_anim - target_insp).abs() > 0.005 {
-            self.inspector_anim += (target_insp - self.inspector_anim) * 0.24;
-            needs_anim_notify = true;
-        } else {
-            self.inspector_anim = target_insp;
-        }
-        if self.page_fade_anim < 0.995 {
-            self.page_fade_anim = (self.page_fade_anim + (1.0 - self.page_fade_anim) * 0.28).min(1.0);
-            needs_anim_notify = true;
-        } else {
-            self.page_fade_anim = 1.0;
-        }
 
-        // Smooth wheel/coast animation for 3D Cover Flow
-        if let Some(target) = self.cover_flow_target {
-            let diff = target - self.cover_flow_pos;
-            if diff.abs() < 0.008 {
-                self.cover_flow_pos = target;
-                self.cover_flow_target = None;
-                needs_anim_notify = true;
-            } else {
-                self.cover_flow_pos =
-                    lokal_core::cover_flow::flow_wheel_ease(self.cover_flow_pos, target, 16.0);
+        let cf_rev = crate::cover_flow_view::ready_revision();
+        if cf_rev != self.cover_flow_last_ready_rev {
+            self.cover_flow_last_ready_rev = cf_rev;
+            needs_anim_notify = true;
+        }
+        let bd_rev = crate::backdrop::ready_revision();
+        if bd_rev != self.backdrop_last_ready_rev {
+            self.backdrop_last_ready_rev = bd_rev;
+            needs_anim_notify = true;
+        }
+        let art_rev = crate::artwork_cache::ready_revision();
+        if art_rev != self.last_artwork_rev {
+            self.last_artwork_rev = art_rev;
+            needs_anim_notify = true;
+        }
+        let md_rev = crate::milkdrop::ready_revision();
+        if md_rev != self.last_milkdrop_rev {
+            self.last_milkdrop_rev = md_rev;
+            needs_anim_notify = true;
+        }
+        let vid_rev = crate::video_player::ready_revision();
+        if vid_rev != self.last_video_rev {
+            self.last_video_rev = vid_rev;
+            if self.show_music_video {
                 needs_anim_notify = true;
             }
         }
+
+        // Feed live 1024-sample PCM waveform into Butterchurn when MilkDrop is actively visible
+        let milkdrop_vis = (self.fullscreen == FullscreenMode::Visualizer
+            && self.visualizer_style == VisualizerStyle::MilkDrop)
+            || (self.inspector_open
+                && self.inspector_tab == InspectorTab::Details
+                && self.side_card_view == SideCardView::Visualization);
+        if milkdrop_vis {
+            let wf = self.audio.butterchurn_waveform_u8();
+            let playing = self.snapshot.status == PlaybackStatus::Playing;
+            self.milkdrop_engine.feed_butterchurn_waveform(&wf, playing);
+        }
+
+        // Sync muted ffmpeg music video decoder to authoritative Rust audio clock
+        if self.show_music_video {
+            let song_pos = self.snapshot.position_secs;
+            let playing = self.snapshot.status == PlaybackStatus::Playing;
+            if let Some(ref v) = self.active_video {
+                if let Some(ref src) = v.source {
+                    let dur_opt = (v.meta.duration > 0.5).then_some(v.meta.duration);
+                    if let Some(target_t) = lokal_core::music_video::playback_video_time(
+                        song_pos,
+                        &v.meta.segments,
+                        v.user_offset_secs,
+                        dur_opt,
+                    ) {
+                        self.video_decoder.sync(Some(src.as_str()), target_t, playing);
+                    } else {
+                        self.video_decoder.sync(Some(src.as_str()), song_pos, false);
+                    }
+                }
+            }
+        } else {
+            self.video_decoder.stop_playback();
+        }
+
+        // Drain completed LRCLIB manual search results
+        if let Some(ref rx) = self.lyrics_search_rx {
+            if let Ok(results) = rx.try_recv() {
+                self.lyrics_search_rx = None;
+                self.lyrics_search_loading = false;
+                self.lyrics_search_results = results;
+                cx.notify();
+            }
+        }
+
+        // Drain resolved music video stream URL
+        if let Some(ref rx) = self.video_stream_rx {
+            if let Ok((vid_id, res)) = rx.try_recv() {
+                self.video_stream_rx = None;
+                if let Some(ref mut v) = self.active_video {
+                    if v.meta.video_id == vid_id {
+                        v.loading = false;
+                        match res {
+                            Ok(url) => {
+                                v.source = Some(url);
+                                v.is_local = false;
+                                v.error = None;
+                            }
+                            Err(err) => {
+                                v.error = Some(err);
+                            }
+                        }
+                        cx.notify();
+                    }
+                }
+            }
+        }
+
+        // Drain completed music video download
+        if let Some(ref rx) = self.video_download_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.video_download_rx = None;
+                match res {
+                    Ok(dl) => {
+                        let _ = self.db.upsert_downloaded_music_video(&dl);
+                        if let Some(ref mut v) = self.active_video {
+                            if v.meta.video_id == dl.video_id {
+                                v.downloading = false;
+                                v.is_local = true;
+                                v.source = Some(dl.file_path.clone());
+                            }
+                        }
+                        self.downloaded_videos
+                            .retain(|x| !(x.video_id == dl.video_id && x.height == dl.height));
+                        self.downloaded_videos.insert(0, dl);
+                        self.toast("Music video downloaded locally");
+                    }
+                    Err(err) => {
+                        if let Some(ref mut v) = self.active_video {
+                            v.downloading = false;
+                        }
+                        self.toast(format!("Video download failed: {err}"));
+                    }
+                }
+                cx.notify();
+            }
+        }
+        // Cover Flow motion is driven by native vsync `window.request_animation_frame()`
+        // inside `cover_flow_view::render_cover_flow` (60/120/144Hz), not the 31ms Windows timer.
         if needs_anim_notify {
             cx.notify();
         }
@@ -1053,18 +1562,13 @@ impl LokalApp {
                 .update_playback(self.snapshot.status, self.snapshot.position_secs);
         }
 
-        // Auto-scroll synced lyrics when active line changes
+        // Synced lyrics auto-scrolling is now driven smoothly at 60/120Hz inside
+        // `lyrics_view::render_lyrics_scroll_list` (32% viewport anchor + 420ms handover
+        // + 3200ms wheel-browse pause). Keep only `last_scrolled_lyric_line` updated.
         if let Some(ref doc) = self.current_lyrics {
             if doc.synced {
-                let active = active_line_index(doc, self.effective_lyrics_position());
-                if active != self.last_scrolled_lyric_line {
-                    self.last_scrolled_lyric_line = active;
-                    if let Some(idx) = active {
-                        // In inspector lyrics, child 0 is providers bar, child 1 is header, lines start at index 2
-                        self.insp_lyrics_scroll.scroll_to_item(idx + 2);
-                        self.fs_lyrics_scroll.scroll_to_item(idx);
-                    }
-                }
+                self.last_scrolled_lyric_line =
+                    active_line_index(doc, self.effective_lyrics_position());
             }
         }
 
@@ -1209,8 +1713,18 @@ impl LokalApp {
                 let _ = self.db.save_cached_json("motion", &format!("mv:{track_id}"), &payload);
             }
             if self.current_track().map(|t| t.id == track_id).unwrap_or(false) {
-                if mv_opt.is_some() {
+                if let Some(ref mv) = mv_opt {
                     self.toast("Official music video match found");
+                    if self.show_music_video
+                        && self.active_video.as_ref().map(|v| v.loading && v.source.is_none()).unwrap_or(false)
+                    {
+                        self.start_video_stream(mv.clone().into_meta(), cx);
+                    }
+                } else if self.show_music_video {
+                    if let Some(ref mut v) = self.active_video {
+                        v.loading = false;
+                        v.error = Some("No official music video found for this track.".into());
+                    }
                 }
                 self.active_music_video = mv_opt;
                 cx.notify();
@@ -1228,6 +1742,79 @@ impl LokalApp {
                 self.discovery_feed = Some(feed);
             }
             cx.notify();
+        }
+
+        // Drain live Releases check updates (progress + final completion)
+        if let Some(rx) = self.releases_rx.take() {
+            let mut finished = false;
+            let mut updated = false;
+            while let Ok(msg) = rx.try_recv() {
+                updated = true;
+                match msg {
+                    lokal_core::releases::ReleaseCheckUpdate::Progress { done, total, items, added } => {
+                        self.releases_checking = Some((done, total, added));
+                        let prev = self.saved_releases.get_or_insert_with(Default::default);
+                        prev.items = items;
+                    }
+                    lokal_core::releases::ReleaseCheckUpdate::Done(saved) => {
+                        lokal_core::releases::save_releases_cache(&self.db, &saved);
+                        let cnt = saved.items.len();
+                        let added = saved.added;
+                        self.saved_releases = Some(saved);
+                        self.releases_checking = None;
+                        self.releases_cancel = None;
+                        finished = true;
+                        self.toast(if added > 0 {
+                            format!("Releases updated: {cnt} releases ({added} new)")
+                        } else {
+                            format!("Releases up to date ({cnt} releases)")
+                        });
+                    }
+                }
+            }
+            if !finished {
+                self.releases_rx = Some(rx);
+            }
+            if updated {
+                cx.notify();
+            }
+        }
+
+        // Drain Spotify / Apple Music followed artists import
+        if let Some(ref rx) = self.followed_import_rx {
+            if let Ok((service, res)) = rx.try_recv() {
+                self.followed_import_rx = None;
+                self.followed_import_busy = false;
+                let label = if service == "appleMusic" { "Apple Music" } else { "Spotify" };
+                match res {
+                    Ok(names) => {
+                        self.followed_import_service = None;
+                        self.followed_import_token.clear();
+                        self.followed_import_error = None;
+                        let existing: std::collections::HashSet<String> = self
+                            .settings
+                            .followed_artists
+                            .iter()
+                            .map(|n| lokal_core::releases::discovery_artist_key(n))
+                            .collect();
+                        let fresh = names
+                            .iter()
+                            .filter(|n| !existing.contains(&lokal_core::releases::discovery_artist_key(n)))
+                            .count();
+                        let total_imp = names.len();
+                        self.set_artists_followed(names, true, cx);
+                        self.toast(if total_imp > 0 {
+                            format!("{total_imp} artists from {label} ({fresh} newly followed)")
+                        } else {
+                            format!("No artists found on {label}")
+                        });
+                    }
+                    Err(err) => {
+                        self.followed_import_error = Some(err);
+                    }
+                }
+                cx.notify();
+            }
         }
 
         // Check Online Artist / Album catalogue lookups
@@ -1313,6 +1900,80 @@ impl LokalApp {
             cx.notify();
         }
 
+        // Phase 6: Global Catalogue Search results
+        if let Some(ref rx) = self.global_catalogue_rx {
+            if let Ok((q, res)) = rx.try_recv() {
+                self.global_catalogue_rx = None;
+                self.global_catalogue_loading = false;
+                if q == self.search_query.trim() {
+                    match res {
+                        Ok(cat) => self.global_catalogue = cat,
+                        Err(e) => self.global_catalogue.notice = Some(e),
+                    }
+                    cx.notify();
+                }
+            }
+        }
+
+        // Phase 7: Provider playlist tracklist fetch results (YouTube Music)
+        if let Some(ref rx) = self.provider_tracks_rx {
+            if let Ok((key, res)) = rx.try_recv() {
+                self.provider_tracks_rx = None;
+                self.provider_tracks_loading = false;
+                match res {
+                    Ok(tracks) => {
+                        self.provider_playlist_tracks.insert(key, tracks);
+                    }
+                    Err(e) => self.toast(format!("Could not load playlist: {e}")),
+                }
+                cx.notify();
+            }
+        }
+
+        // Adaptive live radio metadata polling (Radio Nova shared JSON + Icecast/SHOUTcast/iTunes cover)
+        if let Some(ref rx) = self.radio_np_rx {
+            if let Ok(items) = rx.try_recv() {
+                self.radio_np_rx = None;
+                let mut changed = false;
+                for (sid, np) in items {
+                    let prev_line = self
+                        .radio_now_playing
+                        .get(&sid)
+                        .map(|n| (n.title.clone(), n.artist.clone(), n.cover_url.clone()));
+                    let next_line = (np.title.clone(), np.artist.clone(), np.cover_url.clone());
+                    if prev_line.as_ref() != Some(&next_line) {
+                        changed = true;
+                    }
+                    self.radio_now_playing.insert(sid, np);
+                }
+                if changed {
+                    cx.notify();
+                }
+            }
+        }
+        if self.active_station.is_some() || matches!(self.page, NavPage::Radio) {
+            self.poll_radio_now_playing(false);
+        }
+
+        // Background library music video scan results
+        if let Some(ref rx) = self.library_video_scan_rx {
+            if let Ok(found) = rx.try_recv() {
+                self.library_video_scan_rx = None;
+                self.library_video_scan_busy = false;
+                let count = found.len();
+                for (tid, meta) in found {
+                    let _ = self.db.save_music_video(&tid, &meta);
+                }
+                self.saved_videos = self.db.load_saved_music_videos();
+                self.toast(if count > 0 {
+                    format!("Found {count} new music video(s) for your library")
+                } else {
+                    "No additional music videos found".into()
+                });
+                cx.notify();
+            }
+        }
+
         // Check completed online lyrics fetch
         if let Some(ref rx) = self.lyrics_rx {
             if let Ok((track_id, res)) = rx.try_recv() {
@@ -1326,11 +1987,23 @@ impl LokalApp {
                     let ltype = if doc.synced { "synced" } else { "plain" };
                     let _ = self.db.save_cached_lyrics(&track_id, ltype, &raw, &doc.source);
                     if still_same {
+                        let has_lines = !doc.lines.is_empty();
                         self.current_lyrics = Some(doc);
                         self.last_scrolled_lyric_line = None;
+                        if has_lines
+                            && self.side_card_auto_select_track_id.as_deref()
+                                == Some(track_id.as_str())
+                        {
+                            self.side_card_view =
+                                side_card_view_after_track_change(self.side_card_view, true);
+                            self.side_card_auto_select_track_id = None;
+                        }
                         self.sync_remote_queue_and_lyrics();
                     }
                 } else if still_same {
+                    if self.side_card_auto_select_track_id.as_deref() == Some(track_id.as_str()) {
+                        self.side_card_auto_select_track_id = None;
+                    }
                     self.toast("No online lyrics matched this track");
                 }
                 cx.notify();
@@ -1379,9 +2052,13 @@ impl LokalApp {
                             homepage: None,
                             favicon: None,
                             country: "Online Stream".into(),
+                            country_code: None,
                             tags: codec.clone().unwrap_or_else(|| "STREAM".into()),
                             codec: codec.unwrap_or_else(|| "STREAM".into()),
                             bitrate: 0,
+                            description: None,
+                            lossless: false,
+                            api: None,
                         };
                         self.play_radio_station(st, cx);
                     }
@@ -1597,6 +2274,35 @@ impl LokalApp {
                 self.audio.set_eq(self.eq_enabled, self.eq_gains);
                 self.save_settings();
             }
+            RemoteCommand::SetShuffle { enabled } => {
+                if self.queue.shuffle != enabled {
+                    self.toggle_shuffle(cx);
+                    return;
+                }
+            }
+            RemoteCommand::SetRepeat { mode } => {
+                let target = match mode.as_str() {
+                    "all" => lokal_core::model::RepeatMode::All,
+                    "one" => lokal_core::model::RepeatMode::One,
+                    _ => lokal_core::model::RepeatMode::Off,
+                };
+                self.queue.repeat = target;
+                self.save_settings();
+                self.sync_remote_state();
+            }
+            RemoteCommand::SetTrackLike { track_id, liked } => {
+                if let Some(&idx) = self.library.id_to_index.get(&track_id) {
+                    if self.library.tracks[idx].liked != liked {
+                        self.toggle_like(idx, cx);
+                        return;
+                    }
+                }
+            }
+            RemoteCommand::FadePause => {
+                self.audio.pause();
+                self.snapshot = self.audio.snapshot();
+                self.sync_remote_state();
+            }
             RemoteCommand::SelectOutput { name } => {
                 self.select_output_device(Some(name), cx);
                 return;
@@ -1657,10 +2363,35 @@ impl LokalApp {
         cx.notify();
     }
 
+    pub fn rebuild_home_caches(&mut self) {
+        let n = self.library.tracks.len();
+        let mut recent: Vec<usize> = (0..n).collect();
+        recent.sort_by(|&a, &b| {
+            self.library.tracks[b]
+                .added_at
+                .cmp(&self.library.tracks[a].added_at)
+        });
+        recent.truncate(12);
+        self.home_recent_indices = recent;
+
+        let mut suggested: Vec<usize> = (0..n).collect();
+        suggested.sort_by(|&a, &b| {
+            let sa = (self.library.tracks[a].play_count as i64) * 3
+                + if self.library.tracks[a].liked { 20 } else { 0 };
+            let sb = (self.library.tracks[b].play_count as i64) * 3
+                + if self.library.tracks[b].liked { 20 } else { 0 };
+            sb.cmp(&sa)
+        });
+        suggested.truncate(10);
+        self.home_suggested_indices = suggested;
+    }
+
     pub fn reload_library_from_db(&mut self) {
+        self.user_profile = self.db.load_primary_user();
         if let Ok(all_tracks) = self.db.load_tracks() {
             self.library = LibraryIndex::from_tracks(all_tracks);
             self.recompute_filtered_tracks();
+            self.rebuild_home_caches();
             self.refresh_cover_flow_picks();
             self.recap_report = build_recap(&self.play_history, &self.library, self.recap_period);
             self.sync_remote_library();
@@ -1686,16 +2417,46 @@ impl LokalApp {
         );
     }
 
+    fn build_remote_config(&self, require_pin: bool) -> RemoteConfig {
+        let active_user_id = self
+            .user_profile
+            .as_ref()
+            .map(|u| u.id.clone())
+            .unwrap_or_else(|| "guest".to_string());
+        RemoteConfig {
+            device_id: self.remote_device_id.clone(),
+            device_name: self.settings.remote_device_name.clone(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            require_pin,
+            pin: self.settings.remote_pin.clone(),
+            db_path: Some(self.db.paths.db_path.clone()),
+            active_user_id,
+        }
+    }
+
     pub fn sync_remote_config(&self) {
         if let Some(ref srv) = self.remote_server {
-            srv.update_config(RemoteConfig {
-                device_id: self.remote_device_id.clone(),
-                device_name: self.settings.remote_device_name.clone(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                require_pin: self.settings.remote_require_pin,
-                pin: self.settings.remote_pin.clone(),
-            });
+            srv.update_config(self.build_remote_config(self.settings.remote_require_pin));
         }
+    }
+
+    pub fn generate_link_pairing(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref srv) = self.remote_server {
+            let p = srv.create_pairing();
+            self.toast(format!("Pairing code ready: {}", p.code));
+        } else {
+            self.toast("Start the Lokal Link v2 server first");
+        }
+        cx.notify();
+    }
+
+    pub fn revoke_linked_device(&mut self, device_id: String, cx: &mut Context<Self>) {
+        if let Some(ref srv) = self.remote_server {
+            if srv.revoke_paired_device(&device_id) {
+                self.toast("Device revoked");
+            }
+        }
+        cx.notify();
     }
 
     pub fn sync_remote_library(&self) {
@@ -1940,13 +2701,7 @@ impl LokalApp {
             self.save_settings();
             self.toast("Lokal Link v2 Remote Server stopped");
         } else {
-            let cfg = RemoteConfig {
-                device_id: self.remote_device_id.clone(),
-                device_name: self.settings.remote_device_name.clone(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                require_pin: self.settings.remote_require_pin,
-                pin: self.settings.remote_pin.clone(),
-            };
+            let cfg = self.build_remote_config(self.settings.remote_require_pin);
             match RemoteServer::start_with_config(self.settings.remote_port, cfg) {
                 Ok(srv) => {
                     let url = srv.base_url();
@@ -1979,13 +2734,7 @@ impl LokalApp {
             if let Some(mut old) = self.remote_server.take() {
                 old.stop();
             }
-            let cfg = RemoteConfig {
-                device_id: self.remote_device_id.clone(),
-                device_name: self.settings.remote_device_name.clone(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                require_pin: self.settings.remote_require_pin,
-                pin: self.settings.remote_pin.clone(),
-            };
+            let cfg = self.build_remote_config(self.settings.remote_require_pin);
             match RemoteServer::start_with_config(port, cfg) {
                 Ok(srv) => {
                     let url = srv.base_url();
@@ -2023,13 +2772,7 @@ impl LokalApp {
             return;
         };
         if self.remote_server.is_none() {
-            let cfg = RemoteConfig {
-                device_id: self.remote_device_id.clone(),
-                device_name: self.settings.remote_device_name.clone(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                require_pin: false, // UPnP TVs/speakers don't send custom PIN headers
-                pin: self.settings.remote_pin.clone(),
-            };
+            let cfg = self.build_remote_config(false);
             match RemoteServer::start_with_config(self.settings.remote_port, cfg) {
                 Ok(srv) => {
                     self.remote_server = Some(srv);
@@ -2320,6 +3063,7 @@ impl LokalApp {
                 .genres
                 .get(*g_idx)
                 .map(|g| g.track_indices.clone()),
+            NavPage::NoGenreDetail => Some(self.library.no_genre_track_indices.clone()),
             _ => None,
         };
 
@@ -2374,6 +3118,16 @@ impl LokalApp {
         self.page = page;
         self.page_fade_anim = 0.0;
         self.fullscreen = FullscreenMode::None;
+        let lib_h = crate::smooth_scroll::uniform_base_handle(&self.library_scroll);
+        self.library_smooth.reset(&lib_h);
+        let alb_h = crate::smooth_scroll::uniform_base_handle(&self.albums_scroll);
+        self.albums_smooth.reset(&alb_h);
+        let art_h = crate::smooth_scroll::uniform_base_handle(&self.artists_scroll);
+        self.artists_smooth.reset(&art_h);
+        self.genres_smooth.reset(&self.genres_scroll);
+        self.radio_smooth.reset(&self.radio_scroll);
+        self.videos_smooth.reset(&self.videos_scroll);
+        self.search_smooth.reset(&self.search_scroll);
         self.recompute_filtered_tracks();
         cx.notify();
     }
@@ -2651,6 +3405,9 @@ impl LokalApp {
             persisted_recent_ids: &recent,
         };
         if let Some(track_idx) = self.queue.set_queue_with_context(indices, Some(start_pos), Some(&ctx)) {
+            if !self.inspector_open && self.fullscreen == FullscreenMode::None {
+                self.inspector_open = true;
+            }
             self.start_track_index(track_idx, cx);
         }
     }
@@ -2852,13 +3609,286 @@ impl LokalApp {
         self.radio_loading = true;
         let query = self.radio_search.clone();
         let genre = self.radio_genre.clone();
+        let country = self.radio_country.clone();
         let (tx, rx) = mpsc::channel();
         self.radio_rx = Some(rx);
         std::thread::spawn(move || {
-            let res = fetch_stations(&query, Some(&genre), 40).map_err(|e| e.to_string());
+            let res = lokal_core::radio::fetch_stations_filtered(&query, Some(&genre), &country, 60)
+                .map_err(|e| e.to_string());
             let _ = tx.send(res);
         });
         cx.notify();
+    }
+
+    pub fn poll_radio_now_playing(&mut self, force: bool) {
+        if self.radio_np_rx.is_some() {
+            return;
+        }
+        if !force {
+            if let Some(last) = self.radio_np_last_poll {
+                if last.elapsed() < Duration::from_secs(15) {
+                    return;
+                }
+            }
+        }
+        let mut targets: Vec<RadioStation> = Vec::new();
+        if let Some(ref st) = self.active_station {
+            targets.push(st.clone());
+        }
+        if matches!(self.page, NavPage::Radio) || force {
+            for st in self.user_radio_catalog.iter().take(12) {
+                if !targets.iter().any(|t| t.id == st.id) {
+                    targets.push(st.clone());
+                }
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
+        self.radio_np_last_poll = Some(Instant::now());
+        let (tx, rx) = mpsc::channel();
+        self.radio_np_rx = Some(rx);
+        std::thread::spawn(move || {
+            let mut found = Vec::new();
+            for st in targets {
+                if let Some(np) = lokal_core::radio::fetch_station_now_playing(&st) {
+                    found.push((st.id, np));
+                }
+            }
+            let _ = tx.send(found);
+        });
+    }
+
+    pub fn find_videos_for_library(&mut self, cx: &mut Context<Self>) {
+        if self.library_video_scan_busy || !self.ytdlp_installed {
+            if !self.ytdlp_installed {
+                self.toast("Install yt-dlp to scan music videos for your library");
+            }
+            cx.notify();
+            return;
+        }
+        let existing_ids: std::collections::HashSet<String> =
+            self.saved_videos.iter().map(|s| s.track_id.clone()).collect();
+        let candidates: Vec<(String, String, String, f64)> = self
+            .library
+            .tracks
+            .iter()
+            .filter(|t| !existing_ids.contains(&t.id))
+            .take(12)
+            .map(|t| (t.id.clone(), t.title.clone(), t.artist.clone(), t.duration_secs))
+            .collect();
+        if candidates.is_empty() {
+            self.toast("All scanned library tracks already have saved music videos");
+            cx.notify();
+            return;
+        }
+        self.library_video_scan_busy = true;
+        self.toast(format!("Scanning {} tracks for music videos…", candidates.len()));
+        let (tx, rx) = mpsc::channel();
+        self.library_video_scan_rx = Some(rx);
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            for (tid, title, artist, dur) in candidates {
+                if let Some(m) = lokal_core::music_video::find_official_music_video(&title, &artist, dur) {
+                    out.push((tid, m.into_meta()));
+                }
+            }
+            let _ = tx.send(out);
+        });
+        cx.notify();
+    }
+
+    pub fn trigger_global_catalogue_search(&mut self, cx: &mut Context<Self>) {
+        let q = self.search_query.trim().to_string();
+        if q.chars().count() < 2 || lokal_core::online::as_download_link(&q).is_some() {
+            self.global_catalogue = lokal_core::online::GlobalCatalogueResult::default();
+            self.global_catalogue_loading = false;
+            self.last_global_query = q;
+            return;
+        }
+        if q == self.last_global_query && (!self.global_catalogue.tracks.is_empty() || self.global_catalogue_loading) {
+            return;
+        }
+        self.last_global_query = q.clone();
+        self.global_catalogue_loading = true;
+        let (tx, rx) = mpsc::channel();
+        self.global_catalogue_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = lokal_core::online::global_catalogue_search(&q, "US", 25)
+                .map_err(|e| e.to_string());
+            let _ = tx.send((q, res));
+        });
+        // Also kick off yt-dlp online results if user is in Online/All scope
+        if self.ytdlp_installed && matches!(self.search_scope, SearchScope::All | SearchScope::Online) {
+            self.online_query = self.search_query.trim().to_string();
+        }
+        cx.notify();
+    }
+
+    pub fn stream_by_query(&mut self, title: &str, artist: &str, cx: &mut Context<Self>) {
+        // Check local library first!
+        let t_lc = title.trim().to_ascii_lowercase();
+        let a_lc = artist.trim().to_ascii_lowercase();
+        if let Some(idx) = self.library.tracks.iter().position(|tr| {
+            tr.title.to_ascii_lowercase() == t_lc
+                && (a_lc.is_empty() || tr.artist.to_ascii_lowercase().contains(&a_lc))
+        }) {
+            self.start_track_index(idx, cx);
+            return;
+        }
+        if !self.ytdlp_installed {
+            self.toast("Install yt-dlp to stream tracks not in your local library");
+            cx.notify();
+            return;
+        }
+        let search_q = format!("{artist} - {title}").trim().to_string();
+        let label = title.to_string();
+        let (tx, rx) = mpsc::channel();
+        self.online_stream_rx = Some(rx);
+        self.toast(format!("Finding stream for \"{label}\"…"));
+        std::thread::spawn(move || {
+            let res = (|| -> Result<(String, Option<String>), String> {
+                let hits = lokal_core::online::search_online(&search_q, OnlineSource::YouTube, &[])
+                    .map_err(|e| e.to_string())?;
+                let first = hits.into_iter().next().ok_or_else(|| "No stream match found".to_string())?;
+                lokal_core::online::resolve_stream_url(&first).map_err(|e| e.to_string())
+            })();
+            let _ = tx.send((label, res));
+        });
+        cx.notify();
+    }
+
+    pub fn open_provider_playlist(
+        &mut self,
+        provider: lokal_core::provider_playlists::ProviderKind,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let key = format!("{}:{id}", provider.key_prefix());
+        if !self.provider_playlist_tracks.contains_key(&key)
+            && provider == lokal_core::provider_playlists::ProviderKind::YouTube
+            && !self.provider_tracks_loading
+        {
+            self.provider_tracks_loading = true;
+            let pid = id.clone();
+            let cookies = lokal_core::provider_playlists::electron_profile_dir()
+                .map(|d| d.join("data").join("youtube-cookies.txt"))
+                .filter(|p| p.exists());
+            let (tx, rx) = mpsc::channel();
+            self.provider_tracks_rx = Some(rx);
+            std::thread::spawn(move || {
+                let res = lokal_core::provider_playlists::fetch_youtube_playlist_tracks(
+                    &pid,
+                    cookies.as_deref(),
+                )
+                .map_err(|e| e.to_string());
+                let _ = tx.send((key, res));
+            });
+        }
+        self.navigate(NavPage::ProviderPlaylist { provider, id }, cx);
+    }
+
+    pub fn open_playlist_settings(&mut self, pl_id: &str, cx: &mut Context<Self>) {
+        if let Some(pl) = self.playlists.iter().find(|p| p.id == pl_id) {
+            self.playlist_edit_id = Some(pl.id.clone());
+            self.playlist_edit_name = pl.name.clone();
+            self.playlist_edit_desc = pl.description.clone().unwrap_or_default();
+            self.show_playlist_settings_modal = true;
+            cx.notify();
+        }
+    }
+
+    pub fn save_playlist_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(ref pl_id) = self.playlist_edit_id.clone() else {
+            return;
+        };
+        let new_name = self.playlist_edit_name.trim().to_string();
+        if new_name.is_empty() {
+            self.toast("Playlist name cannot be empty");
+            return;
+        }
+        let desc = self.playlist_edit_desc.trim().to_string();
+        let desc_opt = (!desc.is_empty()).then_some(desc.as_str());
+        if let Err(e) = self.db.update_playlist_details(pl_id, &new_name, desc_opt, None) {
+            self.toast(format!("Failed to save playlist: {e}"));
+            return;
+        }
+        if let Some(pl) = self.playlists.iter_mut().find(|p| &p.id == pl_id) {
+            pl.name = new_name;
+            pl.description = (!desc.is_empty()).then_some(desc);
+        }
+        self.show_playlist_settings_modal = false;
+        self.input_target = TextInputTarget::None;
+        self.toast("Playlist settings saved");
+        cx.notify();
+    }
+
+    pub fn pick_playlist_cover(&mut self, pl_id: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Some(file) = rfd::AsyncFileDialog::new()
+                .set_title("Choose Playlist Cover Image")
+                .add_filter("Images", &["jpg", "jpeg", "png", "webp"])
+                .pick_file()
+                .await
+            {
+                let src = file.path().to_path_buf();
+                let _ = this.update(cx, |this, cx| {
+                    let ext = src
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("jpg")
+                        .to_ascii_lowercase();
+                    let dest = this
+                        .db
+                        .paths
+                        .artwork_dir
+                        .join(format!("playlist-{pl_id}.{ext}"));
+                    let _ = std::fs::create_dir_all(&this.db.paths.artwork_dir);
+                    if std::fs::copy(&src, &dest).is_ok() {
+                        let dest_str = dest.to_string_lossy().into_owned();
+                        let name = this
+                            .playlists
+                            .iter()
+                            .find(|p| p.id == pl_id)
+                            .map(|p| p.name.clone())
+                            .unwrap_or_default();
+                        let desc = this
+                            .playlists
+                            .iter()
+                            .find(|p| p.id == pl_id)
+                            .and_then(|p| p.description.clone());
+                        let _ = this.db.update_playlist_details(
+                            &pl_id,
+                            &name,
+                            desc.as_deref(),
+                            Some(Some(&dest_str)),
+                        );
+                        if let Some(pl) = this.playlists.iter_mut().find(|p| p.id == pl_id) {
+                            pl.cover_path = Some(dest_str);
+                        }
+                        crate::widgets::invalidate_artwork_cache();
+                        this.toast("Playlist cover updated");
+                    } else {
+                        this.toast("Could not copy cover image");
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn reset_playlist_cover(&mut self, pl_id: &str, cx: &mut Context<Self>) {
+        if let Some(pl) = self.playlists.iter_mut().find(|p| p.id == pl_id) {
+            let name = pl.name.clone();
+            let desc = pl.description.clone();
+            let _ = self
+                .db
+                .update_playlist_details(pl_id, &name, desc.as_deref(), Some(None));
+            pl.cover_path = None;
+            self.toast("Reset playlist to automatic mosaic cover");
+            cx.notify();
+        }
     }
 
     pub fn start_track_index(&mut self, track_idx: usize, cx: &mut Context<Self>) {
@@ -2913,6 +3943,19 @@ impl LokalApp {
         self.current_lyrics = load_local_lyrics(&track, cached);
         self.lyrics_loading = false;
         self.lyrics_rx = None;
+
+        // Match Electron `sideCardViewAfterTrackChange`: Visualization persists;
+        // otherwise select Lyrics when lines exist, else Info (and wait on online fetch).
+        let has_lines = self
+            .current_lyrics
+            .as_ref()
+            .is_some_and(|d| !d.lines.is_empty());
+        self.side_card_view = side_card_view_after_track_change(self.side_card_view, has_lines);
+        if !has_lines && self.side_card_view != SideCardView::Visualization {
+            self.side_card_auto_select_track_id = Some(track.id.clone());
+        } else {
+            self.side_card_auto_select_track_id = None;
+        }
 
         if self.current_lyrics.is_none() && self.settings.auto_fetch_lyrics {
             self.request_online_lyrics(self.lyrics_provider, cx);
@@ -3221,6 +4264,286 @@ impl LokalApp {
             Ok(n) => self.toast(format!("Cleared {n} cached lyrics entries")),
             Err(e) => self.toast(format!("Failed to clear lyrics cache: {e}")),
         }
+        cx.notify();
+    }
+
+    pub fn clear_current_lyrics_cache(&mut self, cx: &mut Context<Self>) {
+        if let Some(track) = self.current_track().cloned() {
+            let _ = self.db.delete_lyrics_cache_entry(&track.id);
+            self.current_lyrics = None;
+            self.request_online_lyrics(LyricsProvider::Auto, cx);
+        } else {
+            self.clear_lyrics_cache(cx);
+        }
+    }
+
+    pub fn open_lyrics_search_drawer(&mut self, cx: &mut Context<Self>) {
+        if let Some((t, a)) = self.current_track().map(|tr| (tr.title.clone(), tr.artist.clone())) {
+            self.lyrics_search_title = t;
+            self.lyrics_search_artist = a;
+        }
+        self.lyrics_search_open = true;
+        self.lyrics_source_menu_open = false;
+        self.input_target = TextInputTarget::LyricsSearchTitle;
+        self.text_selected_all = false;
+        self.run_lyrics_search(cx);
+    }
+
+    pub fn run_lyrics_search(&mut self, cx: &mut Context<Self>) {
+        let title = self.lyrics_search_title.trim().to_string();
+        let artist = self.lyrics_search_artist.trim().to_string();
+        if title.is_empty() && artist.is_empty() {
+            return;
+        }
+        self.lyrics_search_loading = true;
+        self.lyrics_search_results.clear();
+        let (tx, rx) = mpsc::channel();
+        self.lyrics_search_rx = Some(rx);
+        std::thread::spawn(move || {
+            let results = lokal_core::lyrics::search_lrclib_candidates(&title, &artist);
+            let _ = tx.send(results);
+        });
+        cx.notify();
+    }
+
+    pub fn apply_lrclib_candidate(
+        &mut self,
+        cand: &lokal_core::lyrics::LrcLibCandidate,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(raw) = cand
+            .synced_lyrics
+            .as_deref()
+            .or(cand.plain_lyrics.as_deref())
+        else {
+            return;
+        };
+        if let Some(doc) = lokal_core::lyrics::parse_lyrics(raw, "LRCLIB (Manual)") {
+            if let Some(track) = self.current_track() {
+                let ltype = if doc.synced { "synced" } else { "plain" };
+                let _ = self
+                    .db
+                    .save_cached_lyrics(&track.id, ltype, raw, "LRCLIB (Manual)");
+            }
+            self.current_lyrics = Some(doc);
+            self.lyrics_search_open = false;
+            self.lyrics_loading = false;
+            self.fs_lyrics_anim.clear_browsing();
+            self.insp_lyrics_anim.clear_browsing();
+            self.insp_card_lyrics_anim.clear_browsing();
+            self.toast(format!("Applied lyrics: {}", cand.track_name));
+            cx.notify();
+        }
+    }
+
+    pub fn fs_cover_click(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let is_double = self
+            .fs_cover_last_click
+            .map(|prev| now.duration_since(prev) < Duration::from_millis(360))
+            .unwrap_or(false);
+        self.fs_cover_last_click = if is_double { None } else { Some(now) };
+        if is_double {
+            if let Some(idx) = self.current_track_index {
+                self.toggle_like(idx, cx);
+                self.like_burst_at = Some(now);
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn match_downloaded_video_for_track(
+        &self,
+        track: &Track,
+    ) -> Option<&lokal_core::music_video::DownloadedMusicVideo> {
+        // 1. Direct saved link matching downloaded video_id
+        if let Some(saved) = self.saved_videos.iter().find(|s| s.track_id == track.id) {
+            if let Some(dl) = self
+                .downloaded_videos
+                .iter()
+                .find(|d| d.video_id == saved.meta.video_id && Path::new(&d.file_path).exists())
+            {
+                return Some(dl);
+            }
+        }
+        // 2. Normalized title+artist match against downloaded files
+        self.downloaded_videos.iter().find(|d| {
+            Path::new(&d.file_path).exists()
+                && lokal_core::music_video::video_matches_track(&d.meta, &track.title, &track.artist)
+        })
+    }
+
+    pub fn open_music_video_for_current_track(&mut self, cx: &mut Context<Self>) {
+        let Some(track) = self.current_track().cloned() else {
+            return;
+        };
+        if let Some(dl) = self.match_downloaded_video_for_track(&track).cloned() {
+            self.active_video = Some(ActiveMusicVideo {
+                meta: dl.meta,
+                source: Some(dl.file_path),
+                is_local: true,
+                user_offset_secs: 0.0,
+                loading: false,
+                error: None,
+                downloading: false,
+            });
+            self.show_music_video = true;
+            self.video_controls_hovered = true;
+            cx.notify();
+            return;
+        }
+        if let Some(saved) = self.saved_videos.iter().find(|s| s.track_id == track.id).cloned() {
+            self.start_video_stream(saved.meta, cx);
+            return;
+        }
+        if let Some(ref mv) = self.active_music_video {
+            let meta = mv.clone().into_meta();
+            self.start_video_stream(meta, cx);
+            return;
+        }
+        // Find official music video in background and open overlay immediately
+        let title = track.title.clone();
+        let artist = track.artist.clone();
+        let dur = track.duration_secs;
+        let tid = track.id.clone();
+        self.active_video = Some(ActiveMusicVideo {
+            meta: lokal_core::music_video::MusicVideoMeta {
+                video_id: String::new(),
+                title: title.clone(),
+                artist: artist.clone(),
+                duration: dur,
+                thumbnail: String::new(),
+                segments: vec![],
+                video_height: None,
+                check: None,
+            },
+            source: None,
+            is_local: false,
+            user_offset_secs: 0.0,
+            loading: true,
+            error: None,
+            downloading: false,
+        });
+        self.show_music_video = true;
+        self.video_controls_hovered = true;
+        let (tx, rx) = mpsc::channel();
+        self.video_rx = Some(rx);
+        std::thread::spawn(move || {
+            let mv = lokal_core::music_video::find_official_music_video(&title, &artist, dur);
+            let _ = tx.send((tid, mv));
+        });
+        cx.notify();
+    }
+
+    pub fn play_downloaded_video(
+        &mut self,
+        dl: lokal_core::music_video::DownloadedMusicVideo,
+        cx: &mut Context<Self>,
+    ) {
+        // Play matching library track if found
+        if let Some(idx) = self.library.tracks.iter().position(|t| {
+            lokal_core::music_video::video_matches_track(&dl.meta, &t.title, &t.artist)
+        }) {
+            if self.current_track_index != Some(idx) {
+                self.start_track_index(idx, cx);
+            }
+        }
+        self.active_video = Some(ActiveMusicVideo {
+            meta: dl.meta,
+            source: Some(dl.file_path),
+            is_local: true,
+            user_offset_secs: 0.0,
+            loading: false,
+            error: None,
+            downloading: false,
+        });
+        self.show_music_video = true;
+        self.video_controls_hovered = true;
+        cx.notify();
+    }
+
+    pub fn play_saved_video(
+        &mut self,
+        saved: lokal_core::music_video::SavedMusicVideo,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(&idx) = self.library.id_to_index.get(&saved.track_id) {
+            if self.current_track_index != Some(idx) {
+                self.start_track_index(idx, cx);
+            }
+        }
+        if let Some(dl) = self
+            .downloaded_videos
+            .iter()
+            .find(|d| d.video_id == saved.meta.video_id && Path::new(&d.file_path).exists())
+            .cloned()
+        {
+            self.play_downloaded_video(dl, cx);
+            return;
+        }
+        self.start_video_stream(saved.meta, cx);
+    }
+
+    fn start_video_stream(
+        &mut self,
+        meta: lokal_core::music_video::MusicVideoMeta,
+        cx: &mut Context<Self>,
+    ) {
+        let vid_id = meta.video_id.clone();
+        self.active_video = Some(ActiveMusicVideo {
+            meta,
+            source: None,
+            is_local: false,
+            user_offset_secs: 0.0,
+            loading: true,
+            error: None,
+            downloading: false,
+        });
+        self.show_music_video = true;
+        self.video_controls_hovered = true;
+        let (tx, rx) = mpsc::channel();
+        self.video_stream_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = lokal_core::music_video::resolve_video_stream_url(&vid_id)
+                .map_err(|e| e.to_string());
+            let _ = tx.send((vid_id, res));
+        });
+        cx.notify();
+    }
+
+    pub fn close_music_video(&mut self, cx: &mut Context<Self>) {
+        self.show_music_video = false;
+        self.video_decoder.stop_playback();
+        cx.notify();
+    }
+
+    pub fn adjust_video_offset(&mut self, delta: f64, cx: &mut Context<Self>) {
+        if let Some(ref mut v) = self.active_video {
+            v.user_offset_secs = (v.user_offset_secs + delta).clamp(-30.0, 30.0);
+        }
+        cx.notify();
+    }
+
+    pub fn download_active_video(&mut self, cx: &mut Context<Self>) {
+        let Some(ref mut v) = self.active_video else {
+            return;
+        };
+        if v.is_local || v.downloading || v.meta.video_id.is_empty() {
+            return;
+        }
+        v.downloading = true;
+        let meta = v.meta.clone();
+        let dest = dirs::video_dir()
+            .or_else(|| dirs::home_dir().map(|h| h.join("Videos")))
+            .unwrap_or_else(|| self.db.paths.data_dir.join("videos"));
+        let (tx, rx) = mpsc::channel();
+        self.video_download_rx = Some(rx);
+        self.toast("Downloading music video (1080p)…");
+        std::thread::spawn(move || {
+            let res = lokal_core::music_video::download_music_video(&meta, &dest)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(res);
+        });
         cx.notify();
     }
 
@@ -3811,6 +5134,17 @@ impl LokalApp {
             TextInputTarget::SettingsSearch => Some(&mut self.settings_search),
             TextInputTarget::RemoteDeviceName => Some(&mut self.settings.remote_device_name),
             TextInputTarget::NewPlaylist => Some(&mut self.new_playlist_name),
+            TextInputTarget::GenreSearch => Some(&mut self.genre_search),
+            TextInputTarget::VideoSearch => Some(&mut self.video_search),
+            TextInputTarget::AlbumsSearch => Some(&mut self.albums_search),
+            TextInputTarget::ArtistsSearch => Some(&mut self.artists_search),
+            TextInputTarget::PlaylistNameEdit => Some(&mut self.playlist_edit_name),
+            TextInputTarget::PlaylistDescEdit => Some(&mut self.playlist_edit_desc),
+            TextInputTarget::PlaylistInSearch => Some(&mut self.playlist_in_search),
+            TextInputTarget::LyricsSearchTitle => Some(&mut self.lyrics_search_title),
+            TextInputTarget::LyricsSearchArtist => Some(&mut self.lyrics_search_artist),
+            TextInputTarget::FollowedArtistsSearch => Some(&mut self.followed_artists_search),
+            TextInputTarget::FollowedImportToken => Some(&mut self.followed_import_token),
             TextInputTarget::RadioSearch => Some(&mut self.radio_search),
             TextInputTarget::OnlineSearch => Some(&mut self.online_query),
             TextInputTarget::PasteLink => Some(&mut self.paste_link_url),
@@ -3885,6 +5219,19 @@ impl LokalApp {
                 }
                 "tab" if matches!(
                     target,
+                    TextInputTarget::LyricsSearchTitle | TextInputTarget::LyricsSearchArtist
+                ) =>
+                {
+                    self.text_selected_all = false;
+                    self.input_target = if target == TextInputTarget::LyricsSearchTitle {
+                        TextInputTarget::LyricsSearchArtist
+                    } else {
+                        TextInputTarget::LyricsSearchTitle
+                    };
+                    cx.notify();
+                }
+                "tab" if matches!(
+                    target,
                     TextInputTarget::TagTitle
                         | TextInputTarget::TagArtist
                         | TextInputTarget::TagAlbum
@@ -3906,6 +5253,30 @@ impl LokalApp {
                     self.text_selected_all = false;
                     match target {
                         TextInputTarget::NewPlaylist => self.commit_new_playlist(cx),
+                        TextInputTarget::LyricsSearchTitle
+                        | TextInputTarget::LyricsSearchArtist => {
+                            self.input_target = TextInputTarget::None;
+                            self.run_lyrics_search(cx);
+                        }
+                        TextInputTarget::GenreSearch
+                        | TextInputTarget::VideoSearch
+                        | TextInputTarget::AlbumsSearch
+                        | TextInputTarget::ArtistsSearch
+                        | TextInputTarget::PlaylistNameEdit
+                        | TextInputTarget::PlaylistDescEdit
+                        | TextInputTarget::PlaylistInSearch
+                        | TextInputTarget::FollowedArtistsSearch => {
+                            self.input_target = TextInputTarget::None;
+                            cx.notify();
+                        }
+                        TextInputTarget::FollowedImportToken => {
+                            let svc = self
+                                .followed_import_service
+                                .clone()
+                                .unwrap_or_else(|| "spotify".into());
+                            self.input_target = TextInputTarget::None;
+                            self.start_import_followed_artists(&svc, cx);
+                        }
                         TextInputTarget::RadioSearch => {
                             self.input_target = TextInputTarget::None;
                             self.radio_show_favorites = false;
@@ -3962,24 +5333,14 @@ impl LokalApp {
                             self.input_target = TextInputTarget::None;
                             self.show_search_history = false;
                             let q = self.search_query.clone();
-                            if q.starts_with("http://") || q.starts_with("https://") {
+                            if lokal_core::online::as_download_link(&q).is_some() {
                                 self.paste_link_url = q;
-                                self.page = NavPage::Online;
+                                self.page = NavPage::Search;
                             } else {
                                 self.push_search_history(&q);
-                                if !matches!(
-                                    self.page,
-                                    NavPage::Library
-                                        | NavPage::Liked
-                                        | NavPage::Playlist(_)
-                                        | NavPage::SmartPlaylist(_)
-                                        | NavPage::Genres
-                                        | NavPage::Albums
-                                        | NavPage::Artists
-                                ) {
-                                    self.page = NavPage::Library;
-                                    self.recompute_filtered_tracks();
-                                }
+                                self.page = NavPage::Search;
+                                self.recompute_filtered_tracks();
+                                self.trigger_global_catalogue_search(cx);
                             }
                             cx.notify();
                         }
@@ -3998,6 +5359,7 @@ impl LokalApp {
                     }
                     if target == TextInputTarget::GlobalSearch {
                         self.recompute_filtered_tracks();
+                        self.trigger_global_catalogue_search(cx);
                     }
                     cx.notify();
                 }
@@ -4013,7 +5375,9 @@ impl LokalApp {
                             buf.push_str(&clean);
                         }
                         if target == TextInputTarget::GlobalSearch {
+                            self.page = NavPage::Search;
                             self.recompute_filtered_tracks();
+                            self.trigger_global_catalogue_search(cx);
                         }
                         cx.notify();
                     }
@@ -4031,10 +5395,9 @@ impl LokalApp {
                                     buf.push_str(ch);
                                 }
                                 if target == TextInputTarget::GlobalSearch {
-                                    if matches!(self.page, NavPage::Home) {
-                                        self.page = NavPage::Library;
-                                    }
+                                    self.page = NavPage::Search;
                                     self.recompute_filtered_tracks();
+                                    self.trigger_global_catalogue_search(cx);
                                 }
                                 cx.notify();
                             }
@@ -4054,10 +5417,33 @@ impl LokalApp {
                 cx.notify();
             }
             "escape" => {
-                if self.context_menu.is_some() || self.show_devices_popover {
+                if self.lyrics_source_menu_open
+                    || self.fs_playlist_picker_open
+                    || self.release_menu_open.is_some()
+                    || self.context_menu.is_some()
+                    || self.show_devices_popover
+                    || self.show_pipeline_modal
+                    || self.show_downloads_popover
+                    || self.show_search_history
+                    || self.show_followed_artists_modal
+                    || self.show_online_album_modal
+                {
+                    self.lyrics_source_menu_open = false;
+                    self.fs_playlist_picker_open = false;
+                    self.release_menu_open = None;
                     self.context_menu = None;
                     self.show_devices_popover = false;
+                    self.show_pipeline_modal = false;
+                    self.show_downloads_popover = false;
+                    self.show_search_history = false;
+                    self.show_followed_artists_modal = false;
+                    self.show_online_album_modal = false;
                     cx.notify();
+                } else if self.lyrics_search_open {
+                    self.lyrics_search_open = false;
+                    cx.notify();
+                } else if self.show_music_video {
+                    self.close_music_video(cx);
                 } else if self.fullscreen != FullscreenMode::None {
                     self.fullscreen = FullscreenMode::None;
                     cx.notify();
@@ -4070,6 +5456,23 @@ impl LokalApp {
             "left" => {
                 if mods.shift || mods.control {
                     self.play_previous(cx);
+                } else if self.fullscreen == FullscreenMode::Visualizer
+                    && self.visualizer_style == VisualizerStyle::MilkDrop
+                {
+                    self.milkdrop_engine.prev_preset(1.0);
+                    cx.notify();
+                } else if self.page == NavPage::Home
+                    && self.home_tab == HomeTab::Overview
+                    && !self.cover_flow_picks.is_empty()
+                {
+                    let base = self.cover_flow_target.unwrap_or(self.cover_flow_pos).round();
+                    self.cover_flow_target =
+                        Some((base - 1.0).clamp(0.0, (self.cover_flow_picks.len() - 1) as f32));
+                    self.cover_flow_wheel_last_at = None;
+                    if self.cover_flow_last_tick.is_none() {
+                        self.cover_flow_last_tick = Some(Instant::now());
+                    }
+                    cx.notify();
                 } else {
                     self.audio.seek((self.snapshot.position_secs - 5.0).max(0.0));
                     cx.notify();
@@ -4078,6 +5481,23 @@ impl LokalApp {
             "right" => {
                 if mods.shift || mods.control {
                     self.play_next(true, cx);
+                } else if self.fullscreen == FullscreenMode::Visualizer
+                    && self.visualizer_style == VisualizerStyle::MilkDrop
+                {
+                    self.milkdrop_engine.next_preset(1.0);
+                    cx.notify();
+                } else if self.page == NavPage::Home
+                    && self.home_tab == HomeTab::Overview
+                    && !self.cover_flow_picks.is_empty()
+                {
+                    let base = self.cover_flow_target.unwrap_or(self.cover_flow_pos).round();
+                    self.cover_flow_target =
+                        Some((base + 1.0).clamp(0.0, (self.cover_flow_picks.len() - 1) as f32));
+                    self.cover_flow_wheel_last_at = None;
+                    if self.cover_flow_last_tick.is_none() {
+                        self.cover_flow_last_tick = Some(Instant::now());
+                    }
+                    cx.notify();
                 } else {
                     let dur = self.effective_duration();
                     self.audio.seek((self.snapshot.position_secs + 5.0).min(dur));
@@ -4135,11 +5555,88 @@ impl LokalApp {
 
 impl Render for LokalApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tick_smooth_scrolls_and_anims(window, cx);
         crate::views::render_root(self, window, cx)
     }
 }
 
 impl LokalApp {
+    pub fn tick_smooth_scrolls_and_anims(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut animating = false;
+        animating |= self.home_smooth.tick(&self.home_scroll, window);
+        let lib_h = crate::smooth_scroll::uniform_base_handle(&self.library_scroll);
+        animating |= self.library_smooth.tick(&lib_h, window);
+        let alb_h = crate::smooth_scroll::uniform_base_handle(&self.albums_scroll);
+        animating |= self.albums_smooth.tick(&alb_h, window);
+        let art_h = crate::smooth_scroll::uniform_base_handle(&self.artists_scroll);
+        animating |= self.artists_smooth.tick(&art_h, window);
+        animating |= self.genres_smooth.tick(&self.genres_scroll, window);
+        animating |= self.radio_smooth.tick(&self.radio_scroll, window);
+        animating |= self.videos_smooth.tick(&self.videos_scroll, window);
+        animating |= self.search_smooth.tick(&self.search_scroll, window);
+        animating |= self.settings_smooth.tick(&self.settings_scroll, window);
+        animating |= self.recap_smooth.tick(&self.recap_scroll, window);
+        animating |= self.quality_smooth.tick(&self.quality_scroll, window);
+        animating |= self.engine_smooth.tick(&self.engine_scroll, window);
+        animating |= self
+            .sidebar_playlists_smooth
+            .tick(&self.sidebar_playlists_scroll, window);
+        animating |= self
+            .insp_details_smooth
+            .tick(&self.insp_details_scroll, window);
+        animating |= self
+            .insp_queue_smooth
+            .tick(&self.insp_queue_scroll, window);
+
+        self.video_hover_preview.tick(window);
+        let hover_active = self.video_hover_preview.hover_started_at.is_some();
+
+        // Native vsync critically-damped glides for sidebar, inspector, and page transitions.
+        let now = Instant::now();
+        let dt = self
+            .last_ui_anim_frame
+            .map(|t| now.duration_since(t).as_secs_f32())
+            .unwrap_or(1.0 / 60.0)
+            .clamp(0.001, 0.05);
+        let drawer_alpha = 1.0 - (-16.0 * dt).exp();
+        let fade_alpha = 1.0 - (-13.0 * dt).exp();
+        let mut ui_anim = false;
+
+        let target_sb = if self.settings.sidebar_collapsed {
+            64.0
+        } else {
+            216.0
+        };
+        if (self.sidebar_anim_width - target_sb).abs() > 0.35 {
+            self.sidebar_anim_width += (target_sb - self.sidebar_anim_width) * drawer_alpha;
+            ui_anim = true;
+        } else {
+            self.sidebar_anim_width = target_sb;
+        }
+        let target_insp = if self.inspector_open { 1.0 } else { 0.0 };
+        if (self.inspector_anim - target_insp).abs() > 0.003 {
+            self.inspector_anim += (target_insp - self.inspector_anim) * drawer_alpha;
+            ui_anim = true;
+        } else {
+            self.inspector_anim = target_insp;
+        }
+        if self.page_fade_anim < 0.996 {
+            self.page_fade_anim = (self.page_fade_anim + (1.0 - self.page_fade_anim) * fade_alpha).min(1.0);
+            ui_anim = true;
+        } else {
+            self.page_fade_anim = 1.0;
+        }
+
+        if animating || ui_anim || hover_active {
+            self.last_ui_anim_frame = Some(now);
+            let ent_id = cx.entity_id();
+            window.on_next_frame(move |_window, cx| {
+                cx.notify(ent_id);
+            });
+        } else {
+            self.last_ui_anim_frame = None;
+        }
+    }
     pub fn touch_fullscreen_activity(&mut self) {
         self.fs_last_activity = Instant::now();
     }
@@ -4232,6 +5729,157 @@ impl LokalApp {
         }
         self.save_settings();
         cx.notify();
+    }
+
+    pub fn start_releases_check(&mut self, cx: &mut Context<Self>) {
+        if self.releases_checking.is_some() || self.settings.followed_artists.is_empty() {
+            return;
+        }
+        let artists = self.settings.followed_artists.clone();
+        let total = artists.len();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        self.releases_cancel = Some(Arc::clone(&cancel));
+        self.releases_rx = Some(rx);
+        self.releases_checking = Some((0, total, 0));
+        lokal_core::releases::spawn_release_check(
+            artists,
+            self.saved_releases.clone(),
+            cancel,
+            tx,
+        );
+        cx.notify();
+    }
+
+    pub fn stop_releases_check(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = self.releases_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.releases_rx = None;
+        self.releases_checking = None;
+        self.saved_releases = lokal_core::releases::load_saved_releases(&self.db);
+        self.toast("Release check stopped");
+        cx.notify();
+    }
+
+    pub fn set_artists_followed(&mut self, names: Vec<String>, follow: bool, cx: &mut Context<Self>) {
+        use std::collections::HashSet;
+        let mut by_key: HashSet<String> = self
+            .settings
+            .followed_artists
+            .iter()
+            .map(|n| lokal_core::releases::discovery_artist_key(n))
+            .collect();
+        if follow {
+            for raw in names {
+                let t = raw.trim();
+                let k = lokal_core::releases::discovery_artist_key(t);
+                if !k.is_empty() && by_key.insert(k) {
+                    self.settings.followed_artists.push(t.to_string());
+                }
+            }
+        } else {
+            let remove_keys: HashSet<String> = names
+                .into_iter()
+                .map(|n| lokal_core::releases::discovery_artist_key(&n))
+                .collect();
+            self.settings
+                .followed_artists
+                .retain(|n| !remove_keys.contains(&lokal_core::releases::discovery_artist_key(n)));
+        }
+        self.settings.followed_artists_ready = true;
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn start_import_followed_artists(&mut self, service: &str, cx: &mut Context<Self>) {
+        if self.followed_import_busy {
+            return;
+        }
+        let pasted = self.followed_import_token.trim().to_string();
+        if !pasted.is_empty() {
+            if service == "appleMusic" {
+                self.settings.apple_music_user_token = pasted.clone();
+            } else {
+                self.settings.spotify_sp_dc = pasted.clone();
+            }
+            self.save_settings();
+        }
+        let tok = if service == "appleMusic" {
+            self.settings.apple_music_user_token.clone()
+        } else {
+            self.settings.spotify_sp_dc.clone()
+        };
+        if tok.trim().is_empty() {
+            self.followed_import_service = Some(service.to_string());
+            self.followed_import_error = None;
+            self.input_target = TextInputTarget::FollowedImportToken;
+            cx.notify();
+            return;
+        }
+        self.followed_import_busy = true;
+        self.followed_import_error = None;
+        let svc = service.to_string();
+        let (tx, rx) = mpsc::channel();
+        self.followed_import_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = if svc == "appleMusic" {
+                lokal_core::releases::import_apple_music_library_artists(&tok)
+            } else {
+                lokal_core::releases::import_spotify_followed_artists(&tok)
+            }
+            .map_err(|e| e.to_string());
+            let _ = tx.send((svc, res));
+        });
+        cx.notify();
+    }
+
+    pub fn open_release_album(&mut self, rel: &lokal_core::releases::ReleaseItem, cx: &mut Context<Self>) {
+        let tk = lokal_core::releases::plain_artist_name(&rel.title);
+        let ak = lokal_core::releases::plain_artist_name(&rel.artist);
+        if let Some(idx) = self.library.albums.iter().position(|a| {
+            lokal_core::releases::plain_artist_name(&a.name) == tk
+                && lokal_core::releases::plain_artist_name(&a.artist) == ak
+        }) {
+            self.navigate(NavPage::AlbumDetail(idx), cx);
+            return;
+        }
+        self.online_album_page = None;
+        self.show_online_album_modal = true;
+        self.lookup_online_album(rel.title.clone(), rel.artist.clone(), cx);
+    }
+
+    pub fn play_release_album(&mut self, rel: &lokal_core::releases::ReleaseItem, cx: &mut Context<Self>) {
+        let tk = lokal_core::releases::plain_artist_name(&rel.title);
+        let ak = lokal_core::releases::plain_artist_name(&rel.artist);
+        if let Some(alb) = self.library.albums.iter().find(|a| {
+            lokal_core::releases::plain_artist_name(&a.name) == tk
+                && lokal_core::releases::plain_artist_name(&a.artist) == ak
+        }) {
+            let list = alb.track_indices.clone();
+            if !list.is_empty() {
+                self.play_list(list, 0, cx);
+                return;
+            }
+        }
+        // Open Online Album modal so user can stream or download any track
+        self.open_release_album(rel, cx);
+    }
+
+    pub fn open_release_artist(&mut self, rel: &lokal_core::releases::ReleaseItem, cx: &mut Context<Self>) {
+        let ak = lokal_core::releases::plain_artist_name(&rel.artist);
+        if let Some(idx) = self
+            .library
+            .artists
+            .iter()
+            .position(|a| lokal_core::releases::plain_artist_name(&a.name) == ak)
+        {
+            self.navigate(NavPage::ArtistDetail(idx), cx);
+            return;
+        }
+        self.online_query = rel.artist.clone();
+        self.navigate(NavPage::Online, cx);
+        self.run_online_search(cx);
     }
 
     pub fn lookup_online_artist(&mut self, artist_name: String, cx: &mut Context<Self>) {

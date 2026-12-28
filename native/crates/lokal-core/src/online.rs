@@ -108,9 +108,13 @@ pub enum DownloadStatus {
     Failed(String),
 }
 
+pub const INCOMING_DIR_NAME: &str = ".lokal-download-incoming";
+
 fn hidden_command(program: &str) -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new(program);
+    // Force UTF-8 stdio on Python / yt-dlp so Windows redirected pipes never fall back to cp1252.
+    cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -265,6 +269,8 @@ pub fn search_ytdlp(query: &str, prefix: &str, source_label: &str) -> Result<Vec
             "--dump-json",
             "--no-warnings",
             "--skip-download",
+            "--encoding",
+            "utf-8",
             &search_expr,
         ])
         .output()
@@ -396,6 +402,9 @@ pub fn resolve_stream_url(track: &OnlineTrack) -> Result<(String, Option<String>
                     "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best",
                     "--no-playlist",
                     "--no-warnings",
+                    "--encoding",
+                    "utf-8",
+                    "--",
                     webpage_url,
                 ])
                 .output()
@@ -437,34 +446,91 @@ pub fn download_online_track(
                 .filter(|f| matches!(f.as_str(), "flac" | "mp3" | "m4a" | "ogg" | "opus" | "wav"))
                 .unwrap_or_else(|| "flac".into());
             let safe_name = sanitize_filename(&format!("{} - {}", track.artist, track.title));
-            let dest = dest_dir.join(format!("{safe_name}.{ext}"));
+            let incoming_root = dest_dir.join(INCOMING_DIR_NAME);
+            let staging_dir = incoming_root.join(format!("dl-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&staging_dir)?;
+            let _cleanup = StagingCleanup {
+                staging_dir: staging_dir.clone(),
+                incoming_root: incoming_root.clone(),
+                manifest_path: None,
+            };
+            let staged_path = staging_dir.join(format!("{safe_name}.{ext}"));
+
             let resp = http_agent()
                 .get(&url)
                 .header("User-Agent", "Lokal-Rust/2.0")
                 .call()
                 .context("failed to download addon audio stream")?;
             let mut reader = resp.into_body().into_reader();
-            let mut file = std::fs::File::create(&dest)?;
-            std::io::copy(&mut reader, &mut file)?;
-            Ok(dest)
+            {
+                let mut file = std::fs::File::create(&staged_path)?;
+                std::io::copy(&mut reader, &mut file)?;
+            }
+
+            // Best-effort UTF-8 metadata tagging inside staging before moving to library
+            let _ = crate::tagger::write_audio_tags(
+                &staged_path,
+                &crate::tagger::TagEdit {
+                    title: track.title.clone(),
+                    artist: track.artist.clone(),
+                    album: track.album.clone(),
+                    genre: None,
+                    year: None,
+                    track_num: None,
+                },
+            );
+
+            let target = unique_dest_path(dest_dir, &safe_name, &ext);
+            move_file_preserving_unicode(&staged_path, &target)?;
+            Ok(target)
         }
         OnlineTrackKind::YtDlp { webpage_url } => download_url_ytdlp(webpage_url, dest_dir, format),
     }
 }
 
-/// Download any pasted YouTube, SoundCloud, Bandcamp, or yt-dlp-supported URL into `dest_dir`.
-pub fn download_url_ytdlp(url: &str, dest_dir: &Path, format: DownloadFormat) -> Result<PathBuf> {
-    std::fs::create_dir_all(dest_dir)?;
-    let template = dest_dir
+struct StagingCleanup {
+    staging_dir: PathBuf,
+    incoming_root: PathBuf,
+    manifest_path: Option<PathBuf>,
+}
+
+impl Drop for StagingCleanup {
+    fn drop(&mut self) {
+        if let Some(ref mp) = self.manifest_path {
+            let _ = std::fs::remove_file(mp);
+        }
+        if self.staging_dir.exists() {
+            let _ = std::fs::remove_dir_all(&self.staging_dir);
+        }
+        // Only succeeds when `.lokal-download-incoming` is completely empty.
+        let _ = std::fs::remove_dir(&self.incoming_root);
+    }
+}
+
+pub fn build_ytdlp_download_args(
+    url: &str,
+    staging_dir: &Path,
+    manifest_path: &Path,
+    format: DownloadFormat,
+) -> Vec<String> {
+    let template = staging_dir
         .join("%(artist,uploader)s - %(title)s.%(ext)s")
         .to_string_lossy()
         .into_owned();
+    let manifest = manifest_path.to_string_lossy().into_owned();
 
     let mut args = vec![
         "-x".to_string(),
         "--embed-metadata".to_string(),
         "--embed-thumbnail".to_string(),
         "--no-warnings".to_string(),
+        "--encoding".to_string(),
+        "utf-8".to_string(),
+        "--trim-filenames".to_string(),
+        "180".to_string(),
+        "--print-to-file".to_string(),
+        "after_move:filepath".to_string(),
+        manifest,
         "--print".to_string(),
         "after_move:filepath".to_string(),
         "-o".to_string(),
@@ -474,8 +540,169 @@ pub fn download_url_ytdlp(url: &str, dest_dir: &Path, format: DownloadFormat) ->
         args.push("--audio-format".to_string());
         args.push(fmt.to_string());
     }
+    args.push("--".to_string());
     args.push(url.trim().to_string());
+    args
+}
 
+fn collect_audio_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_audio_files_recursive(&p, out);
+        } else if p.is_file() && crate::scanner::is_audio_file(&p) {
+            out.push(p);
+        }
+    }
+}
+
+fn unique_dest_path(dest_dir: &Path, safe_stem: &str, ext: &str) -> PathBuf {
+    let first = if ext.is_empty() {
+        dest_dir.join(safe_stem)
+    } else {
+        dest_dir.join(format!("{safe_stem}.{ext}"))
+    };
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..=9999 {
+        let candidate = if ext.is_empty() {
+            dest_dir.join(format!("{safe_stem} ({n})"))
+        } else {
+            dest_dir.join(format!("{safe_stem} ({n}).{ext}"))
+        };
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    let suffix = &uuid::Uuid::new_v4().to_string()[..8];
+    if ext.is_empty() {
+        dest_dir.join(format!("{safe_stem} ({suffix})"))
+    } else {
+        dest_dir.join(format!("{safe_stem} ({suffix}).{ext}"))
+    }
+}
+
+fn move_file_preserving_unicode(src: &Path, dst: &Path) -> Result<()> {
+    if std::fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(src, dst).with_context(|| {
+        format!(
+            "failed to move downloaded file from {} to {}",
+            src.display(),
+            dst.display()
+        )
+    })?;
+    let _ = std::fs::remove_file(src);
+    Ok(())
+}
+
+/// Discovers staged audio files via UTF-8 manifest, clean UTF-8 stdout, and authoritative
+/// OS UTF-16 directory enumeration (`std::fs::read_dir`), then moves each into `dest_dir`
+/// with Windows-safe Unicode filenames intact and removes the staging directory.
+pub fn finalize_staged_downloads(
+    staging_dir: &Path,
+    manifest_path: &Path,
+    stdout_bytes: &[u8],
+    dest_dir: &Path,
+) -> Result<PathBuf> {
+    std::fs::create_dir_all(dest_dir)?;
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+
+    let mut push_unique = |p: PathBuf| {
+        if !p.is_file() || !crate::scanner::is_audio_file(&p) {
+            return;
+        }
+        let key = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if seen.insert(key) {
+            found.push(p);
+        }
+    };
+
+    // 1. UTF-8 manifest written directly by yt-dlp `--print-to-file`
+    if let Ok(manifest_text) = std::fs::read_to_string(manifest_path) {
+        for line in manifest_text.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                push_unique(PathBuf::from(trimmed));
+            }
+        }
+    }
+
+    // 2. Clean UTF-8 stdout (skip corrupted non-UTF-8 bytes so we never chase `` paths)
+    if let Ok(stdout_text) = std::str::from_utf8(stdout_bytes) {
+        for line in stdout_text.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                push_unique(PathBuf::from(trimmed));
+            }
+        }
+    }
+
+    // 3. Authoritative OS UTF-16 recursive walk — completely immune to stdout/pipe codepages!
+    let mut walked = Vec::new();
+    collect_audio_files_recursive(staging_dir, &mut walked);
+    for p in walked {
+        push_unique(p);
+    }
+
+    if found.is_empty() {
+        return Err(anyhow!(
+            "yt-dlp finished but no audio file was found in staging directory"
+        ));
+    }
+
+    let mut first_dest: Option<PathBuf> = None;
+    for src in found {
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("track");
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        let safe_stem = sanitize_filename(stem);
+        let dst = unique_dest_path(dest_dir, &safe_stem, &ext);
+        move_file_preserving_unicode(&src, &dst)?;
+        if first_dest.is_none() {
+            first_dest = Some(dst);
+        }
+    }
+
+    let _ = std::fs::remove_file(manifest_path);
+    if staging_dir.exists() {
+        let _ = std::fs::remove_dir_all(staging_dir);
+    }
+    if let Some(parent) = staging_dir.parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
+
+    first_dest.ok_or_else(|| anyhow!("no downloaded files moved"))
+}
+
+/// Download any pasted YouTube, SoundCloud, Bandcamp, or yt-dlp-supported URL into `dest_dir`.
+pub fn download_url_ytdlp(url: &str, dest_dir: &Path, format: DownloadFormat) -> Result<PathBuf> {
+    std::fs::create_dir_all(dest_dir)?;
+    let incoming_root = dest_dir.join(INCOMING_DIR_NAME);
+    let job_id = format!("dl-{}", uuid::Uuid::new_v4());
+    let staging_dir = incoming_root.join(&job_id);
+    let manifest_path = incoming_root.join(format!("{job_id}.paths.txt"));
+    std::fs::create_dir_all(&staging_dir)?;
+
+    let _cleanup = StagingCleanup {
+        staging_dir: staging_dir.clone(),
+        incoming_root,
+        manifest_path: Some(manifest_path.clone()),
+    };
+
+    let args = build_ytdlp_download_args(url, &staging_dir, &manifest_path, format);
     let out = hidden_command("yt-dlp")
         .args(&args)
         .output()
@@ -486,31 +713,58 @@ pub fn download_url_ytdlp(url: &str, dest_dir: &Path, format: DownloadFormat) ->
         return Err(anyhow!("Download failed: {}", err.trim()));
     }
 
-    let last_line = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    finalize_staged_downloads(&staging_dir, &manifest_path, &out.stdout, dest_dir)
+}
 
-    if !last_line.is_empty() && Path::new(&last_line).exists() {
-        Ok(PathBuf::from(last_line))
-    } else {
-        Ok(dest_dir.to_path_buf())
-    }
+fn is_windows_reserved_name(stem: &str) -> bool {
+    let base = stem.split('.').next().unwrap_or(stem);
+    matches!(
+        base.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 fn sanitize_filename(name: &str) -> String {
-    name.chars()
+    let cleaned: String = name
+        .chars()
         .map(|c| match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if (c as u32) < 0x20 || c == '\x7f' => '_',
             _ => c,
         })
         .take(120)
-        .collect::<String>()
-        .trim()
-        .to_string()
+        .collect();
+    let mut trimmed = cleaned
+        .trim_matches(|c: char| c.is_whitespace() || c == '.')
+        .to_string();
+    if trimmed.is_empty() {
+        return "track".to_string();
+    }
+    if is_windows_reserved_name(&trimmed) {
+        trimmed.push('_');
+    }
+    trimmed
 }
 
 fn url_encode(s: &str) -> String {
@@ -525,4 +779,393 @@ fn url_encode(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_filename_preserves_unicode_and_guards_windows_edge_cases() {
+        assert_eq!(sanitize_filename("VALGUR - Zapandú"), "VALGUR - Zapandú");
+        assert_eq!(
+            sanitize_filename("Máquinas Sin Dios (Re-versión)"),
+            "Máquinas Sin Dios (Re-versión)"
+        );
+        assert_eq!(sanitize_filename("花になって - Be a flower"), "花になって - Be a flower");
+        assert_eq!(sanitize_filename("a/b\\c:d*e?f\"g<h>i|j"), "a_b_c_d_e_f_g_h_i_j");
+        assert_eq!(sanitize_filename("trailing dots...  "), "trailing dots");
+        assert_eq!(sanitize_filename("CON"), "CON_");
+        assert_eq!(sanitize_filename("nul"), "nul_");
+        assert_eq!(sanitize_filename("   ...  "), "track");
+        assert_eq!(sanitize_filename("line1\nline2\x07"), "line1_line2_");
+    }
+
+    #[test]
+    fn ytdlp_args_force_utf8_and_manifest_file() {
+        let staging = Path::new(r"F:\Music\.lokal-download-incoming\dl-123");
+        let manifest = Path::new(r"F:\Music\.lokal-download-incoming\dl-123.paths.txt");
+        let args = build_ytdlp_download_args("https://example.com/watch?v=abc", staging, manifest, DownloadFormat::Opus);
+        assert!(args.windows(2).any(|w| w == ["--encoding", "utf-8"]));
+        assert!(args.windows(2).any(|w| w == ["--print-to-file", "after_move:filepath"]));
+        assert!(args.windows(2).any(|w| w == ["--audio-format", "opus"]));
+        assert!(args.windows(2).any(|w| w == ["--", "https://example.com/watch?v=abc"]));
+    }
+
+    #[test]
+    fn finalize_staged_downloads_recovers_accented_paths_even_with_corrupted_cp1252_stdout() {
+        let base = std::env::temp_dir().join(format!("lokal_unicode_dl_{}", uuid::Uuid::new_v4()));
+        let incoming = base.join(INCOMING_DIR_NAME);
+        let staging = incoming.join("dl-test-unicode");
+        let manifest = incoming.join("dl-test-unicode.paths.txt");
+
+        let valgur_dir = staging.join("VALGUR").join("Zapandú");
+        let camila_dir = staging.join("Camila Moreno").join("Máquinas Sin Dios");
+        std::fs::create_dir_all(&valgur_dir).unwrap();
+        std::fs::create_dir_all(&camila_dir).unwrap();
+
+        let p1 = valgur_dir.join("El Pozo.opus");
+        let p2 = camila_dir.join("Máquinas Sin Dios (Re-versión).opus");
+        std::fs::write(&p1, b"fake-opus-1").unwrap();
+        std::fs::write(&p2, b"fake-opus-2").unwrap();
+
+        // Simulate Windows cp1252-corrupted stdout bytes (0xFA = ú, 0xE1 = á, 0xF3 = ó)
+        let mut bad_stdout = Vec::new();
+        bad_stdout.extend_from_slice(b"F:\\Ivan\\Music\\.lokal-download-incoming\\dl-1\\VALGUR\\Zapand\xfa\\El Pozo.opus\r\n");
+        bad_stdout.extend_from_slice(b"F:\\Ivan\\Music\\.lokal-download-incoming\\dl-1\\Camila Moreno\\M\xe1quinas Sin Dios\\M\xe1quinas Sin Dios (Re-versi\xf3n).opus\r\n");
+
+        let moved_first = finalize_staged_downloads(&staging, &manifest, &bad_stdout, &base)
+            .expect("finalize must recover accented files via UTF-16 directory walk");
+        assert!(moved_first.exists());
+
+        let dest1 = base.join("El Pozo.opus");
+        let dest2 = base.join("Máquinas Sin Dios (Re-versión).opus");
+        assert!(dest1.exists(), "expected {} to exist", dest1.display());
+        assert!(dest2.exists(), "expected {} to exist", dest2.display());
+        assert!(!staging.exists(), "staging dir must be removed");
+        assert!(!incoming.exists(), "empty .lokal-download-incoming dir must be removed");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn download_link_detection_and_global_normaliser_work() {
+        assert_eq!(
+            as_download_link("https://www.youtube.com/watch?v=dQw4w9WgXcQ").map(|d| d.platform),
+            Some("YouTube")
+        );
+        assert_eq!(
+            as_download_link("https://music.youtube.com/playlist?list=PL123").map(|d| d.platform),
+            Some("YouTube Music")
+        );
+        assert_eq!(
+            as_download_link("https://soundcloud.com/artist/track").map(|d| d.platform),
+            Some("SoundCloud")
+        );
+        assert_eq!(
+            as_download_link("https://open.spotify.com/track/abc").map(|d| d.platform),
+            Some("Spotify")
+        );
+        assert!(as_download_link("daft punk discovery").is_none());
+
+        let sample = serde_json::json!({
+            "results": [
+                {
+                    "kind": "song",
+                    "trackId": 123,
+                    "trackName": "Voyager",
+                    "artistName": "Daft Punk",
+                    "collectionName": "Discovery",
+                    "trackTimeMillis": 227000,
+                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg"
+                }
+            ]
+        });
+        let tracks = normalise_itunes_tracks(&sample);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title, "Voyager");
+        assert_eq!(
+            tracks[0].artwork_url.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg")
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Global Catalogue Search & Download Link Detection (1:1 Electron parity)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct DetectedLink {
+    pub url: String,
+    pub platform: &'static str,
+}
+
+/// Detect whether the search box contains a pasted music URL eligible for direct download.
+pub fn as_download_link(input: &str) -> Option<DetectedLink> {
+    let trimmed = input.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return None;
+    }
+    let lc = trimmed.to_ascii_lowercase();
+    let platform = if lc.contains("music.youtube.com") {
+        "YouTube Music"
+    } else if lc.contains("youtube.com") || lc.contains("youtu.be") {
+        "YouTube"
+    } else if lc.contains("soundcloud.com") {
+        "SoundCloud"
+    } else if lc.contains("open.spotify.com") {
+        "Spotify"
+    } else if lc.contains("music.apple.com") {
+        "Apple Music"
+    } else {
+        "Audio Link"
+    };
+    Some(DetectedLink {
+        url: trimmed.to_string(),
+        platform,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct GlobalTrack {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_secs: f64,
+    pub artwork_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GlobalAlbum {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub artwork_url: Option<String>,
+    pub track_count: usize,
+    pub year: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GlobalArtist {
+    pub id: String,
+    pub name: String,
+    pub genre: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GlobalCatalogueResult {
+    pub tracks: Vec<GlobalTrack>,
+    pub albums: Vec<GlobalAlbum>,
+    pub artists: Vec<GlobalArtist>,
+    pub notice: Option<String>,
+}
+
+fn global_search_cache(
+) -> &'static parking_lot::Mutex<std::collections::HashMap<String, (std::time::Instant, GlobalCatalogueResult)>>
+{
+    static CACHE: std::sync::OnceLock<
+        parking_lot::Mutex<std::collections::HashMap<String, (std::time::Instant, GlobalCatalogueResult)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn upgrade_itunes_art(v: &serde_json::Value) -> Option<String> {
+    v.get("artworkUrl100")
+        .or_else(|| v.get("artworkUrl60"))
+        .and_then(|x| x.as_str())
+        .filter(|s| s.starts_with("https://"))
+        .map(|s| s.replace("100x100bb.", "600x600bb."))
+}
+
+pub fn normalise_itunes_tracks(data: &serde_json::Value) -> Vec<GlobalTrack> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let Some(arr) = data.get("results").and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for row in arr {
+        if row.get("kind").and_then(|v| v.as_str()) != Some("song") {
+            continue;
+        }
+        let Some(id) = row.get("trackId").map(|v| v.to_string()) else {
+            continue;
+        };
+        let title = row
+            .get("trackName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let artist = row
+            .get("artistName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if title.is_empty() || artist.is_empty() || !seen.insert(id.clone()) {
+            continue;
+        }
+        let album = row
+            .get("collectionName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let duration_secs = row
+            .get("trackTimeMillis")
+            .and_then(|v| v.as_f64())
+            .map(|ms| ms / 1000.0)
+            .unwrap_or(0.0);
+        out.push(GlobalTrack {
+            id,
+            title,
+            artist,
+            album,
+            duration_secs,
+            artwork_url: upgrade_itunes_art(row),
+        });
+    }
+    out
+}
+
+fn normalise_itunes_albums(data: &serde_json::Value) -> Vec<GlobalAlbum> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let Some(arr) = data.get("results").and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for row in arr {
+        let Some(id) = row.get("collectionId").map(|v| v.to_string()) else {
+            continue;
+        };
+        let title = row
+            .get("collectionName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let artist = row
+            .get("artistName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if title.is_empty() || artist.is_empty() || !seen.insert(id.clone()) {
+            continue;
+        }
+        let year = row
+            .get("releaseDate")
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.get(0..4))
+            .and_then(|y| y.parse::<u32>().ok());
+        out.push(GlobalAlbum {
+            id,
+            title,
+            artist,
+            artwork_url: upgrade_itunes_art(row),
+            track_count: row.get("trackCount").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+            year,
+        });
+    }
+    out
+}
+
+fn normalise_itunes_artists(data: &serde_json::Value) -> Vec<GlobalArtist> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let Some(arr) = data.get("results").and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for row in arr {
+        let Some(id) = row.get("artistId").map(|v| v.to_string()) else {
+            continue;
+        };
+        let name = row
+            .get("artistName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if name.is_empty() || !seen.insert(id.clone()) {
+            continue;
+        }
+        out.push(GlobalArtist {
+            id,
+            name,
+            genre: row
+                .get("primaryGenreName")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+        });
+    }
+    out
+}
+
+/// 1:1 port of `electron/online/globalCatalogue.js` (concurrent iTunes Search
+/// for songs, albums & artists with 5-minute in-memory cache).
+pub fn global_catalogue_search(
+    query: &str,
+    country: &str,
+    limit: usize,
+) -> Result<GlobalCatalogueResult> {
+    let term = query.trim();
+    if term.chars().count() < 2 {
+        return Ok(GlobalCatalogueResult::default());
+    }
+    let cc = if country.len() == 2 && country.chars().all(|c| c.is_ascii_alphabetic()) {
+        country.to_ascii_uppercase()
+    } else {
+        "US".to_string()
+    };
+    let key = format!("{}|{cc}|{limit}", term.to_ascii_lowercase());
+    if let Some((at, cached)) = global_search_cache().lock().get(&key) {
+        if at.elapsed() < std::time::Duration::from_secs(300) {
+            return Ok(cached.clone());
+        }
+    }
+
+    let encoded = url_encode(term);
+    let fetch_entity = |entity: &'static str, lim: usize| -> Option<serde_json::Value> {
+        let url = format!(
+            "https://itunes.apple.com/search?term={encoded}&media=music&entity={entity}&country={cc}&limit={lim}"
+        );
+        let mut resp = http_agent()
+            .get(&url)
+            .header("Accept", "application/json")
+            .header("User-Agent", "Lokal-Rust/2.0")
+            .call()
+            .ok()?;
+        resp.body_mut().read_json::<serde_json::Value>().ok()
+    };
+
+    let (t_json, a_json, ar_json) = std::thread::scope(|s| {
+        let jt = s.spawn(|| fetch_entity("song", limit.clamp(5, 50)));
+        let ja = s.spawn(|| fetch_entity("album", 12));
+        let jar = s.spawn(|| fetch_entity("musicArtist", 12));
+        (
+            jt.join().ok().flatten(),
+            ja.join().ok().flatten(),
+            jar.join().ok().flatten(),
+        )
+    });
+
+    if t_json.is_none() && a_json.is_none() && ar_json.is_none() {
+        return Err(anyhow!("Global catalogue unavailable. Try again."));
+    }
+
+    let res = GlobalCatalogueResult {
+        tracks: t_json.as_ref().map(normalise_itunes_tracks).unwrap_or_default(),
+        albums: a_json.as_ref().map(normalise_itunes_albums).unwrap_or_default(),
+        artists: ar_json.as_ref().map(normalise_itunes_artists).unwrap_or_default(),
+        notice: None,
+    };
+
+    let mut guard = global_search_cache().lock();
+    if guard.len() > 80 {
+        guard.clear();
+    }
+    guard.insert(key, (std::time::Instant::now(), res.clone()));
+    Ok(res)
 }

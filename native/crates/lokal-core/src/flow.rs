@@ -346,6 +346,7 @@ mod tests {
             disc_num: None,
             year: None,
             genre: Some(genre.into()),
+            genres: vec![genre.into()],
             duration_secs: 200.0,
             artwork_path: None,
             bitrate_kbps: None,

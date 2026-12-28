@@ -4,7 +4,7 @@ use crate::widgets::pill_button;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div, px, rgba,
 };
 use lokal_core::online::{DownloadFormat, ytdlp_available};
 use std::sync::atomic::Ordering;
@@ -29,17 +29,62 @@ pub fn render_settings(
         app.settings_search.clone()
     };
 
-    let mut tab_row = div().flex().flex_row().flex_wrap().gap(px(6.0));
+    let mut tab_row = div().flex().flex_row().flex_wrap().gap(px(8.0));
     for (idx, (label, tab)) in SettingsTab::ALL.into_iter().enumerate() {
         let active = search_q.is_empty() && app.settings_tab == tab;
+        let icon_svg = match tab {
+            SettingsTab::Appearance => crate::icons::DISC,
+            SettingsTab::AudioPlayback => crate::icons::SLIDERS,
+            SettingsTab::LibraryDownloads => crate::icons::FOLDER,
+            SettingsTab::LinkRemote => crate::icons::SMARTPHONE,
+            SettingsTab::Addons => crate::icons::TAGS,
+            SettingsTab::Integrations => crate::icons::CAST,
+            SettingsTab::DataAbout => crate::icons::SETTINGS,
+        };
+        let short_label = match tab {
+            SettingsTab::Appearance => "APPEARANCE",
+            SettingsTab::AudioPlayback => "PLAYBACK",
+            SettingsTab::LibraryDownloads => "LIBRARY",
+            SettingsTab::LinkRemote => "LINK",
+            SettingsTab::Addons => "ADDONS",
+            SettingsTab::Integrations => "INTEGRATIONS",
+            SettingsTab::DataAbout => "DATA",
+        };
+        let _ = label;
         tab_row = tab_row.child(
-            pill_button(label, active, p)
+            div()
                 .id(("set-tab", idx))
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(px(8.0))
+                .bg(if active { p.accent_dim } else { rgba(0xffffff06) })
+                .border_1()
+                .border_color(if active { p.accent } else { rgba(0xffffff10) })
+                .hover(move |s| {
+                    if active {
+                        s
+                    } else {
+                        s.bg(rgba(0xffffff0e))
+                    }
+                })
+                .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_search.clear();
                     this.settings_tab = tab;
                     cx.notify();
-                })),
+                }))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(crate::icons::icon(icon_svg, 12.5, if active { p.accent } else { p.muted }))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(if active { FontWeight::BOLD } else { FontWeight::MEDIUM })
+                        .text_color(if active { p.accent } else { p.muted })
+                        .child(short_label),
+                ),
         );
     }
 
@@ -88,7 +133,7 @@ pub fn render_settings(
             results = results.child(
                 div()
                     .p(px(24.0))
-                    .rounded(px(14.0))
+                    .rounded(px(16.0))
                     .bg(p.surface)
                     .border_1()
                     .border_color(p.border)
@@ -102,91 +147,122 @@ pub fn render_settings(
         render_settings_section(app, app.settings_tab, p, cx)
     };
 
+    let main_w: f32 = app.main_content_bounds.get().map(|b| f32::from(b.size.width)).unwrap_or(920.0);
+    let lm = crate::design_tokens::LayoutMetrics::for_width(main_w);
+
     div()
         .id("settings-scroll")
+        .track_scroll(&app.settings_scroll)
+        .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, window, cx| {
+            if this.settings_smooth.handle_wheel(ev, &this.settings_scroll, window) {
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .px(px(28.0))
-        .py(px(24.0))
-        .pb(px(116.0))
+        .px(px(lm.page_px))
+        .py(px(lm.page_py))
+        .pb(px(if app.settings.player_bar_surface != "off" { crate::design_tokens::FLOATING_BAR_CLEARANCE } else { crate::design_tokens::SPACE_6 }))
         .flex()
         .flex_col()
-        .gap(px(18.0))
+        .items_center()
         .child(
             div()
+                .w_full()
+                .max_w(px(lm.settings_max_w))
                 .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(16.0))
+                .flex_col()
+                .gap(px(lm.section_gap))
                 .child(
                     div()
-                        .text_size(px(26.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(p.text)
-                        .child("Settings"),
-                )
-                .child(
-                    div()
-                        .id("settings-search-box")
-                        .w(px(390.0))
-                        .h(px(34.0))
-                        .px(px(14.0))
-                        .rounded(px(999.0))
-                        .bg(p.surface2)
-                        .border_1()
-                        .border_color(if search_focused { p.accent } else { p.border })
                         .flex()
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
-                        .cursor_text()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.input_target = TextInputTarget::SettingsSearch;
-                                this.text_selected_all = false;
-                                cx.notify();
-                            }),
+                        .gap(px(16.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .text_size(px(18.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(p.text)
+                                        .child("SETTINGS"),
+                                )
+                                .child(
+                                    div()
+                                        .id("settings-search-box")
+                                        .w(px(260.0))
+                                        .h(px(32.0))
+                                        .px(px(12.0))
+                                        .rounded(px(999.0))
+                                        .bg(rgba(0xffffff08))
+                                        .border_1()
+                                        .border_color(if search_focused { p.accent } else { rgba(0xffffff12) })
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .cursor_text()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.input_target = TextInputTarget::SettingsSearch;
+                                                this.text_selected_all = false;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(12.0))
+                                                .text_color(if app.settings_search.is_empty() {
+                                                    p.muted
+                                                } else {
+                                                    p.text
+                                                })
+                                                .truncate()
+                                                .child(search_display),
+                                        )
+                                        .when(!app.settings_search.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .id("clear-set-search")
+                                                    .text_size(px(12.0))
+                                                    .text_color(p.muted)
+                                                    .cursor_pointer()
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.settings_search.clear();
+                                                            cx.notify();
+                                                        }),
+                                                    )
+                                                    .child("✕"),
+                                            )
+                                        }),
+                                ),
                         )
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
                                 .text_size(px(12.0))
-                                .text_color(if app.settings_search.is_empty() {
-                                    p.muted
-                                } else {
-                                    p.text
-                                })
-                                .truncate()
-                                .child(search_display),
-                        )
-                        .when(!app.settings_search.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .id("clear-set-search")
-                                    .text_size(px(11.5))
-                                    .text_color(p.muted)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.settings_search.clear();
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child("✕"),
-                            )
-                        }),
-                ),
+                                .text_color(p.muted)
+                                .child("Changes save automatically"),
+                        ),
+                )
+                .child(tab_row)
+                .child(body),
         )
-        .child(tab_row)
-        .child(body)
         .into_any_element()
 }
 
@@ -215,9 +291,9 @@ fn settings_toggle_pill(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .px(px(14.0))
+        .px(px(16.0))
         .py(px(8.0))
-        .rounded(px(9.0))
+        .rounded(px(8.0))
         .bg(if active { p.accent_dim } else { p.surface2 })
         .border_1()
         .border_color(if active { p.accent } else { p.border })
@@ -237,7 +313,7 @@ fn render_settings_appearance(
     p: ThemePalette,
     cx: &mut Context<LokalApp>,
 ) -> AnyElement {
-    let mut theme_cards = div().flex().flex_row().flex_wrap().gap(px(10.0));
+    let mut theme_cards = div().flex().flex_row().flex_wrap().gap(px(12.0));
     for (idx, tk) in ThemeKind::ALL.iter().enumerate() {
         let active = app.theme == *tk;
         let tp = tk.palette();
@@ -245,9 +321,9 @@ fn render_settings_appearance(
         theme_cards = theme_cards.child(
             div()
                 .id(("theme-card", idx))
-                .w(px(154.0))
+                .w(px(172.0))
                 .p(px(12.0))
-                .rounded(px(13.0))
+                .rounded(px(12.0))
                 .bg(tp.bg)
                 .border_1()
                 .border_color(if active { tp.accent } else { tp.border })
@@ -264,7 +340,7 @@ fn render_settings_appearance(
                     div()
                         .flex()
                         .flex_row()
-                        .gap(px(5.0))
+                        .gap(px(4.0))
                         .child(div().w(px(15.0)).h(px(15.0)).rounded_full().bg(tp.accent))
                         .child(div().w(px(15.0)).h(px(15.0)).rounded_full().bg(tp.surface2))
                         .child(div().w(px(15.0)).h(px(15.0)).rounded_full().bg(tp.purple)),
@@ -278,7 +354,7 @@ fn render_settings_appearance(
                 )
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(px(11.0))
                         .text_color(if active { tp.accent } else { tp.muted })
                         .child(if active { "● Active" } else { "Select" }),
                 ),
@@ -293,8 +369,8 @@ fn render_settings_appearance(
         accent_row = accent_row.child(
             div()
                 .id(("accent-swatch", idx))
-                .px(px(11.0))
-                .py(px(7.0))
+                .px(px(12.0))
+                .py(px(8.0))
                 .rounded(px(999.0))
                 .bg(if active { p.accent_dim } else { p.surface2 })
                 .border_1()
@@ -308,7 +384,7 @@ fn render_settings_appearance(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(7.0))
+                .gap(px(8.0))
                 .child(
                     div()
                         .w(px(13.0))
@@ -318,7 +394,7 @@ fn render_settings_appearance(
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .font_weight(if active {
                             FontWeight::BOLD
                         } else {
@@ -338,7 +414,7 @@ fn render_settings_appearance(
         .flex()
         .flex_row()
         .flex_wrap()
-        .gap(px(10.0))
+        .gap(px(12.0))
         .child(
             settings_toggle_pill(
                 "set-dyn-bg",
@@ -422,7 +498,7 @@ fn render_settings_audio(
     cx: &mut Context<LokalApp>,
 ) -> AnyElement {
     let selected_dev = app.audio.selected_device().map(|s| s.to_string());
-    let mut dev_col = div().flex().flex_col().gap(px(6.0));
+    let mut dev_col = div().flex().flex_col().gap(px(8.0));
     for (idx, dev) in app.output_devices.iter().enumerate() {
         let active = match &selected_dev {
             Some(sel) => sel == &dev.name,
@@ -435,7 +511,7 @@ fn render_settings_audio(
                 .id(("set-out-dev", idx))
                 .px(px(12.0))
                 .py(px(8.0))
-                .rounded(px(9.0))
+                .rounded(px(8.0))
                 .bg(if active { p.accent_dim } else { p.surface2 })
                 .border_1()
                 .border_color(if active { p.accent } else { p.border })
@@ -460,7 +536,7 @@ fn render_settings_audio(
                 )
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(px(11.0))
                         .text_color(p.muted)
                         .child(if active {
                             "● Active"
@@ -493,13 +569,13 @@ fn render_settings_audio(
                 .child(
                     div()
                         .id("set-refresh-outputs")
-                        .px(px(11.0))
-                        .py(px(5.0))
+                        .px(px(12.0))
+                        .py(px(4.0))
                         .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(p.border)
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(p.text)
                         .cursor_pointer()
                         .hover(move |s| s.bg(p.surface3))
@@ -513,7 +589,7 @@ fn render_settings_audio(
                 .flex()
                 .flex_row()
                 .flex_wrap()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     settings_toggle_pill(
                         "set-rg-toggle",
@@ -560,7 +636,7 @@ fn render_settings_audio(
         );
 
     let speeds: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
-    let mut speed_row = div().flex().flex_row().gap(px(6.0));
+    let mut speed_row = div().flex().flex_row().gap(px(8.0));
     for (idx, &sp) in speeds.iter().enumerate() {
         let active = (app.settings.playback_speed - sp).abs() < 0.02;
         speed_row = speed_row.child(
@@ -571,7 +647,7 @@ fn render_settings_audio(
     }
 
     let fades: [f32; 5] = [0.0, 2.0, 4.0, 6.0, 8.0];
-    let mut fade_row = div().flex().flex_row().gap(px(6.0));
+    let mut fade_row = div().flex().flex_row().gap(px(8.0));
     for (idx, &fd) in fades.iter().enumerate() {
         let active = (app.settings.crossfade_secs - fd).abs() < 0.1;
         let lbl = if fd < 0.1 {
@@ -594,7 +670,7 @@ fn render_settings_audio(
         (Some(60), "60m"),
     ];
     let sleep_rem = app.sleep_timer_remaining_secs();
-    let mut sleep_row = div().flex().flex_row().items_center().gap(px(6.0));
+    let mut sleep_row = div().flex().flex_row().items_center().gap(px(8.0));
     for (idx, (mins, lbl)) in sleep_opts.into_iter().enumerate() {
         let active = match (mins, sleep_rem) {
             (None, None) => true,
@@ -620,12 +696,12 @@ fn render_settings_audio(
     let playback_body = div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(px(16.0))
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .child(
                     div()
                         .text_size(px(12.0))
@@ -639,7 +715,7 @@ fn render_settings_audio(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .child(
                     div()
                         .text_size(px(12.0))
@@ -653,7 +729,7 @@ fn render_settings_audio(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .child(
                     div()
                         .text_size(px(12.0))
@@ -674,7 +750,7 @@ fn render_settings_audio(
                 .flex()
                 .flex_row()
                 .flex_wrap()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     settings_toggle_pill(
                         "set-word-sync",
@@ -716,7 +792,7 @@ fn render_settings_audio(
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .flex()
@@ -764,12 +840,12 @@ fn render_settings_audio(
                     div()
                         .id("set-clear-lyrics-cache")
                         .px(px(12.0))
-                        .py(px(6.0))
+                        .py(px(8.0))
                         .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(p.red)
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(p.red)
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| this.clear_lyrics_cache(cx)))
@@ -812,8 +888,8 @@ fn render_settings_library(
         folders_col = folders_col.child(
             div()
                 .px(px(12.0))
-                .py(px(9.0))
-                .rounded(px(10.0))
+                .py(px(8.0))
+                .rounded(px(12.0))
                 .bg(p.surface2)
                 .border_1()
                 .border_color(p.border)
@@ -823,14 +899,14 @@ fn render_settings_library(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(13.0))
                         .text_color(p.text)
                         .child(f.to_string_lossy().into_owned()),
                 )
                 .child(
                     div()
                         .id(("rm-folder", idx))
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(p.red)
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -852,13 +928,13 @@ fn render_settings_library(
                 .flex()
                 .flex_row()
                 .flex_wrap()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .id("set-add-folder")
-                        .px(px(14.0))
+                        .px(px(16.0))
                         .py(px(8.0))
-                        .rounded(px(9.0))
+                        .rounded(px(8.0))
                         .bg(p.accent)
                         .text_size(px(12.0))
                         .font_weight(FontWeight::BOLD)
@@ -870,9 +946,9 @@ fn render_settings_library(
                 .child(
                     div()
                         .id("set-rescan")
-                        .px(px(14.0))
+                        .px(px(16.0))
                         .py(px(8.0))
-                        .rounded(px(9.0))
+                        .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(p.border)
@@ -912,7 +988,7 @@ fn render_settings_library(
         .download_folder
         .clone()
         .unwrap_or_else(|| "Default (first music folder)".into());
-    let mut fmt_pills = div().flex().flex_row().flex_wrap().gap(px(6.0));
+    let mut fmt_pills = div().flex().flex_row().flex_wrap().gap(px(8.0));
     for fmt in DownloadFormat::ALL {
         let active = app.settings.download_format == fmt;
         fmt_pills = fmt_pills.child(
@@ -927,7 +1003,7 @@ fn render_settings_library(
     }
 
     let min_lens: [u32; 4] = [0, 15, 30, 60];
-    let mut min_len_row = div().flex().flex_row().gap(px(6.0));
+    let mut min_len_row = div().flex().flex_row().gap(px(8.0));
     for (idx, &secs) in min_lens.iter().enumerate() {
         let active = app.settings.min_track_duration_secs == secs;
         let lbl = if secs == 0 {
@@ -950,17 +1026,17 @@ fn render_settings_library(
     let dl_and_filter = div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(px(16.0))
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .px(px(12.0))
                 .py(px(8.0))
-                .rounded(px(10.0))
+                .rounded(px(12.0))
                 .bg(p.surface2)
                 .border_1()
                 .border_color(p.border)
@@ -981,9 +1057,9 @@ fn render_settings_library(
                         .child(
                             div()
                                 .id("set-pick-dl-dir")
-                                .px(px(10.0))
-                                .py(px(5.0))
-                                .rounded(px(7.0))
+                                .px(px(12.0))
+                                .py(px(4.0))
+                                .rounded(px(8.0))
                                 .bg(p.accent)
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::BOLD)
@@ -996,9 +1072,9 @@ fn render_settings_library(
                             d.child(
                                 div()
                                     .id("set-reset-dl-dir")
-                                    .px(px(10.0))
-                                    .py(px(5.0))
-                                    .rounded(px(7.0))
+                                    .px(px(12.0))
+                                    .py(px(4.0))
+                                    .rounded(px(8.0))
                                     .bg(p.surface3)
                                     .text_size(px(11.0))
                                     .text_color(p.muted)
@@ -1015,7 +1091,7 @@ fn render_settings_library(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .child(
                     div()
                         .text_size(px(12.0))
@@ -1029,7 +1105,7 @@ fn render_settings_library(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .child(
                     div()
                         .text_size(px(12.0))
@@ -1074,13 +1150,13 @@ fn render_settings_library(
                 .flex()
                 .flex_row()
                 .flex_wrap()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .id("set-dup-scan")
-                        .px(px(14.0))
+                        .px(px(16.0))
                         .py(px(8.0))
-                        .rounded(px(9.0))
+                        .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(p.accent)
@@ -1094,9 +1170,9 @@ fn render_settings_library(
                 .child(
                     div()
                         .id("set-batch-lyrics")
-                        .px(px(14.0))
+                        .px(px(16.0))
                         .py(px(8.0))
-                        .rounded(px(9.0))
+                        .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(p.border)
@@ -1110,9 +1186,9 @@ fn render_settings_library(
                 .child(
                     div()
                         .id("set-batch-canvas")
-                        .px(px(14.0))
+                        .px(px(16.0))
                         .py(px(8.0))
-                        .rounded(px(9.0))
+                        .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(p.border)
@@ -1126,9 +1202,9 @@ fn render_settings_library(
                 .child(
                     div()
                         .id("set-batch-video")
-                        .px(px(14.0))
+                        .px(px(16.0))
                         .py(px(8.0))
-                        .rounded(px(9.0))
+                        .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(p.border)
@@ -1150,9 +1226,9 @@ fn render_settings_library(
                     .child("✓ Zero duplicate tracks detected."),
             );
         } else {
-            let mut dup_list = div().flex().flex_col().gap(px(5.0)).child(
+            let mut dup_list = div().flex().flex_col().gap(px(4.0)).child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(p.orange)
                     .child(format!(
@@ -1163,16 +1239,16 @@ fn render_settings_library(
             for grp in app.duplicate_groups.iter().take(12) {
                 dup_list = dup_list.child(
                     div()
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(px(7.0))
+                        .px(px(12.0))
+                        .py(px(4.0))
+                        .rounded(px(8.0))
                         .bg(p.surface2)
                         .flex()
                         .flex_row()
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(px(12.0))
                                 .text_color(p.text)
                                 .child(format!("{} — {}", grp.title, grp.artist)),
                         )
@@ -1237,9 +1313,14 @@ fn render_settings_link(
         .as_ref()
         .map(|s| s.connected_devices())
         .unwrap_or_default();
-
-    let ports: [u16; 4] = [47831, 47835, 8080, 8890];
-    let mut port_row = div().flex().flex_row().gap(px(6.0));
+    let paired = app
+        .remote_server
+        .as_ref()
+        .map(|s| s.paired_devices())
+        .unwrap_or_default();
+    let active_pairing = app.remote_server.as_ref().and_then(|s| s.active_pairing());
+    let ports: [u16; 4] = [3421, 47831, 8080, 8890];
+    let mut port_row = div().flex().flex_row().gap(px(8.0));
     for (idx, &pt) in ports.iter().enumerate() {
         let active = app.settings.remote_port == pt;
         port_row = port_row.child(
@@ -1249,7 +1330,63 @@ fn render_settings_link(
         );
     }
 
-    let mut conn_list = div().flex().flex_col().gap(px(6.0));
+    let mut paired_list = div().flex().flex_col().gap(px(8.0));
+    if paired.is_empty() {
+        paired_list = paired_list.child(
+            div()
+                .text_size(px(12.0))
+                .text_color(p.muted)
+                .child("No paired mobile devices yet. Generate a 6-digit code above to pair Lokal Mobile."),
+        );
+    } else {
+        for (idx, dev) in paired.iter().enumerate() {
+            if dev.revoked {
+                continue;
+            }
+            let dev_id = dev.id.clone();
+            let status_txt = if dev.connected { "● Live WS" } else { "○ Paired" };
+            let status_col = if dev.connected { p.green } else { p.muted };
+            paired_list = paired_list.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(p.surface2)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.0))
+                            .text_color(p.text)
+                            .truncate()
+                            .child(dev.name.clone()),
+                    )
+                    .child(div().text_size(px(11.0)).text_color(status_col).child(status_txt))
+                    .child(
+                        div()
+                            .id(("set-revoke-dev", idx))
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(8.0))
+                            .bg(p.surface3)
+                            .text_size(px(11.0))
+                            .text_color(p.red)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.revoke_linked_device(dev_id.clone(), cx);
+                            }))
+                            .child("Revoke"),
+                    ),
+            );
+        }
+    }
+
+    let mut conn_list = div().flex().flex_col().gap(px(8.0));
     if connected.is_empty() {
         conn_list = conn_list.child(
             div()
@@ -1262,8 +1399,8 @@ fn render_settings_link(
             conn_list = conn_list.child(
                 div()
                     .px(px(12.0))
-                    .py(px(7.0))
-                    .rounded(px(9.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
                     .bg(p.surface2)
                     .flex()
                     .flex_row()
@@ -1288,14 +1425,14 @@ fn render_settings_link(
     let content = div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(px(16.0))
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .id("set-link-toggle")
@@ -1318,16 +1455,16 @@ fn render_settings_link(
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(p.muted)
-                        .child("UDP LAN Beacon :47832 · SSE /api/events · Handoff"),
+                        .child("mDNS _lokal._tcp.local · WebSocket /api/remote/ws · Mobile Pairing & Handoff"),
                 ),
         )
         .child(
             div()
-                .px(px(14.0))
-                .py(px(10.0))
-                .rounded(px(10.0))
+                .px(px(16.0))
+                .py(px(12.0))
+                .rounded(px(12.0))
                 .bg(p.surface2)
                 .border_1()
                 .border_color(if remote_on { p.accent } else { p.border })
@@ -1346,11 +1483,11 @@ fn render_settings_link(
                     d.child(
                         div()
                             .id("set-copy-lan-url")
-                            .px(px(11.0))
+                            .px(px(12.0))
                             .py(px(4.0))
-                            .rounded(px(7.0))
+                            .rounded(px(8.0))
                             .bg(p.surface3)
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(p.text)
                             .cursor_pointer()
@@ -1370,7 +1507,7 @@ fn render_settings_link(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .w(px(112.0))
@@ -1385,7 +1522,7 @@ fn render_settings_link(
                         .flex_1()
                         .h(px(34.0))
                         .px(px(12.0))
-                        .rounded(px(9.0))
+                        .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(if editing_name { p.accent } else { p.border })
@@ -1407,12 +1544,12 @@ fn render_settings_link(
                     div()
                         .id("set-dev-name-save")
                         .px(px(12.0))
-                        .py(px(7.0))
+                        .py(px(8.0))
                         .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(p.border)
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(p.text)
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1447,7 +1584,7 @@ fn render_settings_link(
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     settings_toggle_pill(
                         "set-pin-toggle",
@@ -1470,7 +1607,7 @@ fn render_settings_link(
                     d.child(
                         div()
                             .px(px(12.0))
-                            .py(px(6.0))
+                            .py(px(8.0))
                             .rounded(px(8.0))
                             .bg(p.surface2)
                             .border_1()
@@ -1483,13 +1620,13 @@ fn render_settings_link(
                     .child(
                         div()
                             .id("set-regen-pin")
-                            .px(px(11.0))
-                            .py(px(6.0))
+                            .px(px(12.0))
+                            .py(px(8.0))
                             .rounded(px(8.0))
                             .bg(p.surface2)
                             .border_1()
                             .border_color(p.border)
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .text_color(p.text)
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.regenerate_remote_pin(cx)))
@@ -1501,13 +1638,120 @@ fn render_settings_link(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .child(
                     div()
                         .text_size(px(11.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(p.muted)
-                        .child(format!("CONNECTED DEVICES ({})", connected.len())),
+                        .child(format!("PAIRED DEVICES ({})", paired.iter().filter(|d| !d.revoked).count())),
+                )
+                .child(paired_list)
+                .when(remote_on, |d| {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|t| t.as_millis() as u64)
+                        .unwrap_or(0);
+                    d.child(
+                        div()
+                            .p(px(12.0))
+                            .rounded(px(12.0))
+                            .bg(p.surface2)
+                            .border_1()
+                            .border_color(p.border)
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .child("Pair Mobile Device (Lokal Link v2)"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("set-gen-pair-code")
+                                            .px(px(12.0))
+                                            .py(px(4.0))
+                                            .rounded(px(8.0))
+                                            .bg(p.accent)
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(p.accent_fg)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.generate_link_pairing(cx);
+                                            }))
+                                            .child("Generate 6-Digit Pairing Code"),
+                                    ),
+                            )
+                            .when_some(active_pairing, |card, pr| {
+                                let rem_s = pr.expires_at_ms.saturating_sub(now_ms) / 1000;
+                                let copy_uri = pr.uri.clone();
+                                card.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(12.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(12.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(24.0))
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(p.accent)
+                                                        .child(pr.code),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .text_color(p.muted)
+                                                        .child(format!("Expires in {rem_s}s")),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("set-copy-pair-uri")
+                                                .px(px(12.0))
+                                                .py(px(4.0))
+                                                .rounded(px(8.0))
+                                                .bg(p.surface3)
+                                                .text_size(px(12.0))
+                                                .text_color(p.text)
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.copy_to_clipboard(
+                                                        copy_uri.clone(),
+                                                        "Copied lokal://pair URI",
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child("Copy Pairing URI"),
+                                        ),
+                                )
+                            }),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.muted)
+                        .child(format!("CONNECTED BROWSER SESSIONS ({})", connected.len())),
                 )
                 .child(conn_list),
         );
@@ -1552,8 +1796,8 @@ fn render_settings_addons(
                 div()
                     .id(("addon-row", idx))
                     .px(px(12.0))
-                    .py(px(9.0))
-                    .rounded(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(12.0))
                     .bg(p.surface2)
                     .border_1()
                     .border_color(p.border)
@@ -1561,7 +1805,7 @@ fn render_settings_addons(
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(10.0))
+                    .gap(px(12.0))
                     .child(
                         div()
                             .flex()
@@ -1584,7 +1828,7 @@ fn render_settings_addons(
                     .child(
                         div()
                             .id(("rm-addon", idx))
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .text_color(p.red)
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1611,7 +1855,7 @@ fn render_settings_addons(
                         .flex_1()
                         .h(px(36.0))
                         .px(px(12.0))
-                        .rounded(px(9.0))
+                        .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(if input_focused { p.accent } else { p.border })
@@ -1644,7 +1888,7 @@ fn render_settings_addons(
                         .id("install-addon-btn")
                         .px(px(16.0))
                         .h(px(36.0))
-                        .rounded(px(9.0))
+                        .rounded(px(8.0))
                         .bg(p.accent)
                         .text_size(px(12.0))
                         .font_weight(FontWeight::BOLD)
@@ -1660,7 +1904,7 @@ fn render_settings_addons(
         )
         .child(installed_col);
 
-    let mut morneye_list = div().flex().flex_col().gap(px(6.0));
+    let mut morneye_list = div().flex().flex_col().gap(px(8.0));
     if app.settings.morneye_addons.is_empty() {
         morneye_list = morneye_list.child(
             div()
@@ -1674,7 +1918,7 @@ fn render_settings_addons(
                 div()
                     .px(px(12.0))
                     .py(px(8.0))
-                    .rounded(px(9.0))
+                    .rounded(px(8.0))
                     .bg(p.surface2)
                     .border_1()
                     .border_color(p.border)
@@ -1686,8 +1930,8 @@ fn render_settings_addons(
                         div()
                             .flex()
                             .flex_col()
-                            .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(format!("{} (v{})", m.name, m.version)))
-                            .child(div().text_size(px(10.5)).text_color(p.muted).child(m.script_path.clone())),
+                            .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(format!("{} (v{})", m.name, m.version)))
+                            .child(div().text_size(px(11.0)).text_color(p.muted).child(m.script_path.clone())),
                     )
                     .child(
                         div()
@@ -1708,7 +1952,7 @@ fn render_settings_addons(
                             .child(
                                 div()
                                     .id(("morneye-rm", mi))
-                                    .text_size(px(11.5))
+                                    .text_size(px(12.0))
                                     .text_color(p.red)
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1741,7 +1985,7 @@ fn render_settings_addons(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .flex()
@@ -1749,9 +1993,9 @@ fn render_settings_addons(
                         .child(
                             div()
                                 .id("pick-morneye-btn")
-                                .px(px(14.0))
+                                .px(px(16.0))
                                 .py(px(8.0))
-                                .rounded(px(9.0))
+                                .rounded(px(8.0))
                                 .bg(p.accent)
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::BOLD)
@@ -1794,20 +2038,20 @@ fn render_settings_integrations(
     let content = div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(px(16.0))
         .child(
             div()
                 .flex()
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .id("discord-rpc-toggle")
-                        .px(px(14.0))
+                        .px(px(16.0))
                         .py(px(8.0))
-                        .rounded(px(9.0))
+                        .rounded(px(8.0))
                         .bg(if discord_on { p.accent } else { p.surface2 })
                         .border_1()
                         .border_color(if discord_on { p.accent } else { p.border })
@@ -1864,13 +2108,13 @@ fn render_settings_integrations(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .id("lb-toggle-btn")
-                        .px(px(14.0))
+                        .px(px(16.0))
                         .py(px(8.0))
-                        .rounded(px(9.0))
+                        .rounded(px(8.0))
                         .bg(if lb_on { p.accent } else { p.surface2 })
                         .text_size(px(12.0))
                         .font_weight(FontWeight::BOLD)
@@ -1893,7 +2137,7 @@ fn render_settings_integrations(
                         .flex_1()
                         .h(px(36.0))
                         .px(px(12.0))
-                        .rounded(px(9.0))
+                        .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(if editing_tok { p.accent } else { p.border })
@@ -1929,12 +2173,12 @@ fn render_settings_integrations(
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(9.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(if app.ytdlp_installed { p.green } else { p.border })
@@ -1950,8 +2194,8 @@ fn render_settings_integrations(
                     div()
                         .id("set-recheck-ytdlp")
                         .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(9.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(p.border)
@@ -1973,9 +2217,9 @@ fn render_settings_integrations(
                 .child(
                     div()
                         .id("set-import-m3u")
-                        .px(px(14.0))
-                        .py(px(7.0))
-                        .rounded(px(9.0))
+                        .px(px(16.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(p.border)
@@ -2043,19 +2287,19 @@ fn render_settings_data_about(
     let data_body = div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(px(16.0))
         .child(
             div()
                 .flex()
                 .flex_row()
                 .flex_wrap()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .id("set-export-hist")
-                        .px(px(14.0))
+                        .px(px(16.0))
                         .py(px(8.0))
-                        .rounded(px(9.0))
+                        .rounded(px(8.0))
                         .bg(p.accent)
                         .text_size(px(12.0))
                         .font_weight(FontWeight::BOLD)
@@ -2067,9 +2311,9 @@ fn render_settings_data_about(
                 .child(
                     div()
                         .id("set-backup-cfg")
-                        .px(px(14.0))
+                        .px(px(16.0))
                         .py(px(8.0))
-                        .rounded(px(9.0))
+                        .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(p.border)
@@ -2083,9 +2327,9 @@ fn render_settings_data_about(
                 .child(
                     div()
                         .id("set-open-db-dir")
-                        .px(px(14.0))
+                        .px(px(16.0))
                         .py(px(8.0))
-                        .rounded(px(9.0))
+                        .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(p.border)
@@ -2100,16 +2344,16 @@ fn render_settings_data_about(
         .child(
             div()
                 .p(px(12.0))
-                .rounded(px(10.0))
+                .rounded(px(12.0))
                 .bg(p.surface2)
                 .border_1()
                 .border_color(p.border)
                 .flex()
                 .flex_col()
-                .gap(px(5.0))
+                .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(13.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(p.accent)
                         .child(format!("Lokal Rust {}", env!("CARGO_PKG_VERSION"))),
@@ -2147,11 +2391,11 @@ fn render_settings_data_about(
         ("Right-Click Track", "Track Context Menu (Play Next, Edit Tags, Reveal…)"),
         ("Esc", "Close Fullscreen / Dismiss Overlays"),
     ];
-    let mut shortcuts_col = div().flex().flex_col().gap(px(5.0));
+    let mut shortcuts_col = div().flex().flex_col().gap(px(4.0));
     for (k, desc) in rows {
         shortcuts_col = shortcuts_col.child(
             div()
-                .py(px(5.0))
+                .py(px(4.0))
                 .border_b_1()
                 .border_color(p.border)
                 .flex()
@@ -2161,7 +2405,7 @@ fn render_settings_data_about(
                     div()
                         .px(px(8.0))
                         .py(px(2.0))
-                        .rounded(px(6.0))
+                        .rounded(px(8.0))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(p.border)
@@ -2174,7 +2418,7 @@ fn render_settings_data_about(
         );
     }
 
-    let mut backups_col = div().flex().flex_col().gap(px(6.0));
+    let mut backups_col = div().flex().flex_col().gap(px(8.0));
     if app.db_backups.is_empty() {
         backups_col = backups_col.child(
             div().text_size(px(12.0)).text_color(p.muted).child("No database snapshots created yet."),
@@ -2188,8 +2432,8 @@ fn render_settings_data_about(
             backups_col = backups_col.child(
                 div()
                     .px(px(12.0))
-                    .py(px(7.0))
-                    .rounded(px(9.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
                     .bg(p.surface2)
                     .border_1()
                     .border_color(p.border)
@@ -2201,9 +2445,9 @@ fn render_settings_data_about(
                     .child(
                         div()
                             .id(("restore-bk", bi))
-                            .px(px(10.0))
+                            .px(px(12.0))
                             .py(px(4.0))
-                            .rounded(px(7.0))
+                            .rounded(px(8.0))
                             .bg(if confirming { p.red } else { p.surface3 })
                             .text_size(px(11.0))
                             .font_weight(FontWeight::BOLD)
@@ -2229,7 +2473,7 @@ fn render_settings_data_about(
         div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(12.0))
             .child(
                 div()
                     .flex()
@@ -2238,9 +2482,9 @@ fn render_settings_data_about(
                     .child(
                         div()
                             .id("set-create-backup")
-                            .px(px(14.0))
+                            .px(px(16.0))
                             .py(px(8.0))
-                            .rounded(px(9.0))
+                            .rounded(px(8.0))
                             .bg(p.accent)
                             .text_size(px(12.0))
                             .font_weight(FontWeight::BOLD)
@@ -2252,9 +2496,9 @@ fn render_settings_data_about(
                     .child(
                         div()
                             .id("set-prune-backups")
-                            .px(px(14.0))
+                            .px(px(16.0))
                             .py(px(8.0))
-                            .rounded(px(9.0))
+                            .rounded(px(8.0))
                             .bg(p.surface2)
                             .border_1()
                             .border_color(p.border)
@@ -2313,7 +2557,7 @@ fn cred_input_row(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(10.0))
+        .gap(px(12.0))
         .child(
             div()
                 .w(px(140.0))
@@ -2327,7 +2571,7 @@ fn cred_input_row(
                 .id(("cred-row", target as usize))
                 .flex_1()
                 .h(px(32.0))
-                .px(px(10.0))
+                .px(px(12.0))
                 .rounded(px(8.0))
                 .bg(p.surface2)
                 .border_1()
@@ -2346,7 +2590,7 @@ fn cred_input_row(
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(if value.is_empty() && !focused { p.muted } else { p.text })
                         .truncate()
                         .child(display),
@@ -2362,28 +2606,31 @@ fn settings_card(
     p: ThemePalette,
 ) -> AnyElement {
     div()
-        .p(px(20.0))
-        .rounded(px(16.0))
-        .bg(p.surface)
-        .border_1()
-        .border_color(p.border)
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(8.0))
         .child(
             div()
+                .px(px(2.0))
+                .text_size(px(11.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.muted2)
+                .child(title),
+        )
+        .child(
+            div()
+                .p(px(16.0))
+                .rounded(px(12.0))
+                .bg(rgba(0xffffff06))
+                .border_1()
+                .border_color(rgba(0xffffff10))
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(p.text)
-                        .child(title),
-                )
-                .child(div().text_size(px(12.0)).text_color(p.muted).child(subtitle)),
+                .gap(px(12.0))
+                .when(!subtitle.is_empty(), |d| {
+                    d.child(div().text_size(px(12.0)).text_color(p.muted).child(subtitle))
+                })
+                .child(body),
         )
-        .child(body)
         .into_any_element()
 }

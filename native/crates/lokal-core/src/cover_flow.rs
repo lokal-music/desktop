@@ -338,4 +338,28 @@ mod tests {
         assert!((flow_ease_out(0.0) - 0.0).abs() < 1e-6);
         assert!((flow_ease_out(1.0) - 1.0).abs() < 1e-6);
     }
+
+    #[test]
+    fn trackpad_high_rate_deltas_advance_without_starvation() {
+        let count = 20;
+        let pixels_per_cover = flow_pixels_per_cover(280.0, false);
+        let mut pos = 5.0f32;
+        let mut target: Option<f32> = None;
+        // 30 Precision Touchpad packets: -0.25 lines * 34px = +8.5px forward every 8ms
+        for _ in 0..30 {
+            let dominant = -0.25 * 34.0;
+            target = Some(flow_wheel_target(pos, target, -dominant, pixels_per_cover, count));
+            pos = flow_wheel_ease(pos, target.unwrap(), 8.0);
+        }
+        assert!(
+            pos - 5.0 > 1.0,
+            "expected trackpad swipe to advance > 1 cover over 240ms, moved {}",
+            pos - 5.0
+        );
+        let snapped = target.unwrap().round().clamp(0.0, (count - 1) as f32);
+        for _ in 0..40 {
+            pos = flow_wheel_ease(pos, snapped, 16.0);
+        }
+        assert!((pos - snapped).abs() < 0.02, "expected clean settle at {snapped}, got {pos}");
+    }
 }

@@ -191,6 +191,8 @@ impl TenBandEq {
 }
 
 pub const SPECTRUM_BANDS: usize = 32;
+pub const WAVEFORM_SAMPLES: usize = 128;
+pub const BUTTERCHURN_WAVEFORM_SAMPLES: usize = 1024;
 const FFT_SIZE: usize = 512;
 
 /// Lock-free-friendly real-time 32-band logarithmic FFT spectrum analyzer.
@@ -199,6 +201,8 @@ pub struct SpectrumAnalyzer {
     window: [f32; FFT_SIZE],
     ring: [f32; FFT_SIZE],
     cursor: usize,
+    bc_ring: [u8; BUTTERCHURN_WAVEFORM_SAMPLES],
+    bc_cursor: usize,
     smoothed: [f32; SPECTRUM_BANDS],
 }
 
@@ -215,6 +219,8 @@ impl SpectrumAnalyzer {
             window,
             ring: [0.0; FFT_SIZE],
             cursor: 0,
+            bc_ring: [128; BUTTERCHURN_WAVEFORM_SAMPLES],
+            bc_cursor: 0,
             smoothed: [0.0; SPECTRUM_BANDS],
         }
     }
@@ -222,6 +228,8 @@ impl SpectrumAnalyzer {
     pub fn push_mono(&mut self, sample: f32) {
         self.ring[self.cursor] = sample;
         self.cursor = (self.cursor + 1) % FFT_SIZE;
+        self.bc_ring[self.bc_cursor] = (sample.clamp(-1.0, 1.0) * 127.0 + 128.0).clamp(0.0, 255.0) as u8;
+        self.bc_cursor = (self.bc_cursor + 1) % BUTTERCHURN_WAVEFORM_SAMPLES;
     }
 
     pub fn compute_bands(&mut self) -> [f32; SPECTRUM_BANDS] {
@@ -272,6 +280,28 @@ impl SpectrumAnalyzer {
             }
         }
         self.smoothed
+    }
+
+    /// Returns the most recent `WAVEFORM_SAMPLES` mono time-domain samples ending at `self.cursor`.
+    pub fn waveform_snapshot(&self) -> [f32; WAVEFORM_SAMPLES] {
+        let mut out = [0.0f32; WAVEFORM_SAMPLES];
+        let step = FFT_SIZE / WAVEFORM_SAMPLES;
+        for (i, slot) in out.iter_mut().enumerate() {
+            let offset = (self.cursor + i * step) % FFT_SIZE;
+            *slot = self.ring[offset].clamp(-1.0, 1.0);
+        }
+        out
+    }
+
+    /// Returns the most recent 1024 unsigned 8-bit PCM samples (`128` = silence) for Butterchurn.
+    pub fn waveform_1024_u8(&self) -> [u8; BUTTERCHURN_WAVEFORM_SAMPLES] {
+        let mut out = [128u8; BUTTERCHURN_WAVEFORM_SAMPLES];
+        let tail = BUTTERCHURN_WAVEFORM_SAMPLES - self.bc_cursor;
+        out[..tail].copy_from_slice(&self.bc_ring[self.bc_cursor..]);
+        if self.bc_cursor > 0 {
+            out[tail..].copy_from_slice(&self.bc_ring[..self.bc_cursor]);
+        }
+        out
     }
 }
 

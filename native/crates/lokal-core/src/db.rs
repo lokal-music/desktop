@@ -6,6 +6,13 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
+pub struct UserProfile {
+    pub id: String,
+    pub username: String,
+    pub avatar_path: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct LokalPaths {
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
@@ -23,13 +30,16 @@ impl LokalPaths {
             return Self::from_data_dir(data_dir);
         }
 
-        // Standard Electron `app.getPath('userData') + '/data'` locations for productName "Lokal"
+        // Standard Electron `app.getPath('userData') + '/data'` locations (prioritize `lokal-music`!)
         let mut candidates = Vec::new();
         if let Some(cfg) = dirs::config_dir() {
+            candidates.push(cfg.join("lokal-music").join("data"));
+            candidates.push(cfg.join("Lokal Music").join("data"));
             candidates.push(cfg.join("Lokal").join("data"));
             candidates.push(cfg.join("lokal").join("data"));
         }
         if let Some(data_local) = dirs::data_dir() {
+            candidates.push(data_local.join("lokal-music").join("data"));
             candidates.push(data_local.join("Lokal").join("data"));
         }
 
@@ -207,7 +217,26 @@ impl LokalDb {
     }
 
     pub fn load_tracks(&self) -> Result<Vec<Track>> {
-        let mut stmt = self.conn.prepare(
+        // Union Electron's `user_likes` table (when present) into `track.liked`
+        let user_liked_ids: HashSet<String> = if self.table_exists("user_likes") {
+            self.conn
+                .prepare("SELECT track_id FROM user_likes")
+                .and_then(|mut s| {
+                    let rows = s.query_map([], |r| r.get::<_, String>(0))?;
+                    Ok(rows.filter_map(|r| r.ok()).collect())
+                })
+                .unwrap_or_default()
+        } else {
+            HashSet::new()
+        };
+
+        let track_cols = self.table_columns("tracks").unwrap_or_default();
+        let genres_expr = if track_cols.contains("genres") {
+            "genres"
+        } else {
+            "NULL"
+        };
+        let query = format!(
             r#"
             SELECT
                 id,
@@ -231,11 +260,14 @@ impl LokalDb {
                 spectral_verdict,
                 COALESCE(play_count, 0),
                 COALESCE(liked, 0),
-                COALESCE(added_at, 0)
+                COALESCE(added_at, 0),
+                {genres_expr}
             FROM tracks
+            WHERE file_path NOT LIKE 'ghost://%' OR file_path LIKE 'ghost://mobile/%'
             ORDER BY added_at DESC, album ASC, COALESCE(disc_num, 1) ASC, COALESCE(track_num, 9999) ASC, title ASC
-            "#,
-        )?;
+            "#
+        );
+        let mut stmt = self.conn.prepare(&query)?;
 
         let rows = stmt.query_map([], |row| {
             let file_path: String = row.get(1)?;
@@ -263,6 +295,9 @@ impl LokalDb {
             );
             let raw_art: Option<String> = row.get(11)?;
             let artwork_path = raw_art.map(|p| self.resolve_artwork_path(&p));
+            let genre: Option<String> = row.get(9)?;
+            let raw_genres: Option<String> = row.get(22)?;
+            let genres = parse_genres_field(genre.as_deref(), raw_genres.as_deref());
 
             Ok(Track {
                 id: row.get(0)?,
@@ -278,7 +313,8 @@ impl LokalDb {
                     .get::<_, Option<i64>>(7)?
                     .and_then(|v| u32::try_from(v).ok()),
                 year: row.get(8)?,
-                genre: row.get(9)?,
+                genre,
+                genres,
                 duration_secs: row.get(10)?,
                 artwork_path,
                 bitrate_kbps,
@@ -297,11 +333,63 @@ impl LokalDb {
 
         let mut tracks = Vec::new();
         for r in rows {
-            if let Ok(t) = r {
+            if let Ok(mut t) = r {
+                if user_liked_ids.contains(&t.id) {
+                    t.liked = true;
+                }
                 tracks.push(t);
             }
         }
         Ok(tracks)
+    }
+
+    fn table_exists(&self, table: &str) -> bool {
+        self.conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1 LIMIT 1",
+                params![table],
+                |_| Ok(()),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    pub fn load_primary_user(&self) -> Option<UserProfile> {
+        if !self.table_exists("users") {
+            return None;
+        }
+        let cols = self.table_columns("users").ok()?;
+        let name_col = if cols.contains("display_name") && cols.contains("username") {
+            "COALESCE(NULLIF(display_name, ''), username, 'Listener')"
+        } else if cols.contains("username") {
+            "COALESCE(username, 'Listener')"
+        } else {
+            return None;
+        };
+        let avatar_col = if cols.contains("avatar_path") {
+            "avatar_path"
+        } else {
+            "NULL"
+        };
+        let sql = format!("SELECT id, {name_col}, {avatar_col} FROM users ORDER BY rowid ASC LIMIT 1");
+        self.conn
+            .query_row(&sql, [], |r| {
+                let id: String = r.get(0)?;
+                let username: String = r.get(1)?;
+                let raw_avatar: Option<String> = r.get(2)?;
+                Ok(UserProfile {
+                    id,
+                    username,
+                    avatar_path: raw_avatar
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|p| self.resolve_artwork_path(&p)),
+                })
+            })
+            .optional()
+            .ok()
+            .flatten()
     }
 
     fn resolve_artwork_path(&self, raw: &str) -> String {
@@ -407,6 +495,24 @@ impl LokalDb {
             "UPDATE tracks SET liked = ?1 WHERE id = ?2",
             params![if liked { 1i64 } else { 0i64 }, track_id],
         )?;
+        // Also keep Electron's `user_likes` table synced when present
+        if self.table_exists("user_likes") {
+            let uid = self
+                .load_primary_user()
+                .map(|u| u.id)
+                .unwrap_or_else(|| "guest".to_string());
+            if liked {
+                let _ = self.conn.execute(
+                    "INSERT OR IGNORE INTO user_likes (user_id, track_id, liked_at) VALUES (?1, ?2, unixepoch())",
+                    params![uid, track_id],
+                );
+            } else {
+                let _ = self.conn.execute(
+                    "DELETE FROM user_likes WHERE track_id = ?1",
+                    params![track_id],
+                );
+            }
+        }
         Ok(())
     }
 
@@ -419,9 +525,27 @@ impl LokalDb {
     }
 
     pub fn load_playlists(&self) -> Result<Vec<Playlist>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, name, description, cover_path FROM playlists ORDER BY created_at DESC, name ASC",
-        )?;
+        let has_sync_table: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='playlist_sync')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+
+        let sql = if has_sync_table {
+            "SELECT p.id, p.name, p.description, p.cover_path, p.smart_rules, \
+                    s.url, s.platform, s.synced_at \
+             FROM playlists p \
+             LEFT JOIN playlist_sync s ON s.playlist_id = p.id \
+             ORDER BY p.created_at DESC, p.name ASC"
+        } else {
+            "SELECT id, name, description, cover_path, NULL, NULL, NULL, NULL \
+             FROM playlists ORDER BY created_at DESC, name ASC"
+        };
+
+        let mut stmt = self.conn.prepare(sql)?;
         let mut playlists: Vec<Playlist> = stmt
             .query_map([], |row| {
                 Ok(Playlist {
@@ -429,6 +553,10 @@ impl LokalDb {
                     name: row.get(1)?,
                     description: row.get(2)?,
                     cover_path: row.get(3)?,
+                    smart_rules: row.get(4)?,
+                    sync_url: row.get(5)?,
+                    sync_platform: row.get(6)?,
+                    synced_at: row.get(7)?,
                     track_ids: Vec::new(),
                 })
             })?
@@ -466,8 +594,36 @@ impl LokalDb {
             name: name.to_string(),
             description: None,
             cover_path: None,
+            smart_rules: None,
+            sync_url: None,
+            sync_platform: None,
+            synced_at: None,
             track_ids: Vec::new(),
         })
+    }
+
+    pub fn update_playlist_details(
+        &self,
+        playlist_id: &str,
+        name: &str,
+        description: Option<&str>,
+        cover_path: Option<Option<&str>>,
+    ) -> Result<()> {
+        match cover_path {
+            Some(cp) => {
+                self.conn.execute(
+                    "UPDATE playlists SET name = ?1, description = ?2, cover_path = ?3 WHERE id = ?4",
+                    params![name, description, cp, playlist_id],
+                )?;
+            }
+            None => {
+                self.conn.execute(
+                    "UPDATE playlists SET name = ?1, description = ?2 WHERE id = ?3",
+                    params![name, description, playlist_id],
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub fn add_track_to_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()> {
@@ -673,6 +829,158 @@ impl LokalDb {
         Ok(deleted)
     }
 
+    pub fn delete_lyrics_cache_entry(&self, track_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM lyrics_cache WHERE track_id = ?1",
+            params![track_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn ensure_music_video_tables(&self) -> Result<()> {
+        self.conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS downloaded_music_videos (
+                video_id TEXT NOT NULL,
+                height INTEGER NOT NULL,
+                file_path TEXT NOT NULL,
+                video_json TEXT NOT NULL,
+                downloaded_at INTEGER NOT NULL,
+                PRIMARY KEY (video_id, height)
+            );
+            CREATE TABLE IF NOT EXISTS saved_music_videos (
+                track_id TEXT PRIMARY KEY,
+                added_at INTEGER NOT NULL,
+                video_json TEXT NOT NULL
+            );
+            "#,
+        )?;
+        Ok(())
+    }
+
+    pub fn load_downloaded_music_videos(&self) -> Vec<crate::music_video::DownloadedMusicVideo> {
+        if !self.table_exists("downloaded_music_videos") {
+            return Vec::new();
+        }
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT video_id, height, file_path, video_json, downloaded_at FROM downloaded_music_videos ORDER BY downloaded_at DESC",
+        ) else {
+            return Vec::new();
+        };
+        let rows = match stmt.query_map([], |r| {
+            let video_id: String = r.get(0)?;
+            let height: i64 = r.get(1)?;
+            let file_path: String = r.get(2)?;
+            let video_json: String = r.get(3)?;
+            let downloaded_at: i64 = r.get(4)?;
+            Ok((video_id, height, file_path, video_json, downloaded_at))
+        }) {
+            Ok(it) => it,
+            Err(_) => return Vec::new(),
+        };
+        rows.filter_map(|r| r.ok())
+            .filter_map(|(video_id, height, file_path, video_json, downloaded_at)| {
+                let meta: crate::music_video::MusicVideoMeta =
+                    serde_json::from_str(&video_json).ok()?;
+                Some(crate::music_video::DownloadedMusicVideo {
+                    video_id,
+                    height: height.max(0) as u32,
+                    file_path,
+                    meta,
+                    downloaded_at,
+                })
+            })
+            .collect()
+    }
+
+    pub fn load_saved_music_videos(&self) -> Vec<crate::music_video::SavedMusicVideo> {
+        if !self.table_exists("saved_music_videos") {
+            return Vec::new();
+        }
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT track_id, added_at, video_json FROM saved_music_videos ORDER BY added_at DESC",
+        ) else {
+            return Vec::new();
+        };
+        let rows = match stmt.query_map([], |r| {
+            let track_id: String = r.get(0)?;
+            let added_at: i64 = r.get(1)?;
+            let video_json: String = r.get(2)?;
+            Ok((track_id, added_at, video_json))
+        }) {
+            Ok(it) => it,
+            Err(_) => return Vec::new(),
+        };
+        rows.filter_map(|r| r.ok())
+            .filter_map(|(track_id, added_at, video_json)| {
+                let meta: crate::music_video::MusicVideoMeta =
+                    serde_json::from_str(&video_json).ok()?;
+                Some(crate::music_video::SavedMusicVideo {
+                    track_id,
+                    added_at,
+                    meta,
+                })
+            })
+            .collect()
+    }
+
+    pub fn upsert_downloaded_music_video(
+        &self,
+        vid: &crate::music_video::DownloadedMusicVideo,
+    ) -> Result<()> {
+        self.ensure_music_video_tables()?;
+        let json = serde_json::to_string(&vid.meta)?;
+        self.conn.execute(
+            "INSERT INTO downloaded_music_videos (video_id, height, file_path, video_json, downloaded_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(video_id, height) DO UPDATE SET
+               file_path = excluded.file_path,
+               video_json = excluded.video_json,
+               downloaded_at = excluded.downloaded_at",
+            params![vid.video_id, vid.height as i64, vid.file_path, json, vid.downloaded_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_music_video(
+        &self,
+        track_id: &str,
+        meta: &crate::music_video::MusicVideoMeta,
+    ) -> Result<()> {
+        self.ensure_music_video_tables()?;
+        let json = serde_json::to_string(meta)?;
+        let now = chrono::Utc::now().timestamp_millis();
+        self.conn.execute(
+            "INSERT INTO saved_music_videos (track_id, added_at, video_json)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(track_id) DO UPDATE SET
+               added_at = excluded.added_at,
+               video_json = excluded.video_json",
+            params![track_id, now, json],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_saved_music_video(&self, track_id: &str) -> Result<()> {
+        if self.table_exists("saved_music_videos") {
+            self.conn.execute(
+                "DELETE FROM saved_music_videos WHERE track_id = ?1",
+                params![track_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn delete_downloaded_music_video(&self, video_id: &str, height: u32) -> Result<()> {
+        if self.table_exists("downloaded_music_videos") {
+            self.conn.execute(
+                "DELETE FROM downloaded_music_videos WHERE video_id = ?1 AND height = ?2",
+                params![video_id, height as i64],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn get_cached_lyrics_count(&self) -> usize {
         self.conn
             .query_row("SELECT COUNT(*) FROM lyrics_cache", [], |r| r.get::<_, i64>(0))
@@ -756,3 +1064,94 @@ impl LokalDb {
 
 #[allow(dead_code)]
 fn _assert_tier(_: QualityTier) {}
+
+/// Parse both Electron's primary `genre` string and multi-genre `genres` column
+/// (which may be a comma/semicolon-separated string or a JSON array of strings).
+pub fn parse_genres_field(genre: Option<&str>, raw_genres: Option<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |item: &str| {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(trimmed.to_string());
+        }
+    };
+
+    if let Some(raw) = raw_genres.map(str::trim).filter(|s| !s.is_empty()) {
+        if raw.starts_with('[') {
+            if let Ok(arr) = serde_json::from_str::<Vec<String>>(raw) {
+                for g in arr {
+                    push(&g);
+                }
+            }
+        } else {
+            for part in raw.split([',', ';', '/']) {
+                push(part);
+            }
+        }
+    }
+    if let Some(g) = genre.map(str::trim).filter(|s| !s.is_empty()) {
+        for part in g.split([',', ';', '/']) {
+            push(part);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod genre_tests {
+    use super::*;
+    use crate::library::LibraryIndex;
+
+    #[test]
+    fn parses_comma_json_and_dedups_genres() {
+        let comma = parse_genres_field(Some("House"), Some("nu disco, house, french house"));
+        assert_eq!(comma, vec!["nu disco", "house", "french house"]);
+
+        let json = parse_genres_field(Some("J-Pop"), Some(r#"["j-r&b","anime","j-pop"]"#));
+        assert_eq!(json, vec!["j-r&b", "anime", "j-pop"]);
+
+        let empty = parse_genres_field(None, None);
+        assert!(empty.is_empty());
+
+        let t1 = Track {
+            id: "1".into(),
+            file_path: "a.flac".into(),
+            title: "One".into(),
+            artist: "Art".into(),
+            album: "Alb".into(),
+            album_artist: None,
+            track_num: None,
+            disc_num: None,
+            year: None,
+            genre: Some("House".into()),
+            genres: comma,
+            duration_secs: 180.0,
+            artwork_path: None,
+            bitrate_kbps: None,
+            sample_rate: None,
+            bit_depth: None,
+            codec: None,
+            lossless: true,
+            atmos_verified: false,
+            spectral_verdict: None,
+            play_count: 0,
+            liked: false,
+            added_at: 0,
+            quality_tier: QualityTier::Lossless,
+        };
+        let mut t2 = t1.clone();
+        t2.id = "2".into();
+        t2.genre = None;
+        t2.genres = Vec::new();
+        let lib = LibraryIndex::from_tracks(vec![t1, t2]);
+        assert_eq!(lib.no_genre_track_indices, vec![1]);
+        // Electron `genreList.js` groups subgenres ("french house", "nu disco") into canonical families.
+        assert!(lib.genres.iter().any(|g| g.name == "Electronic"));
+        assert!(!lib.genres.iter().any(|g| g.name.eq_ignore_ascii_case("french house")));
+    }
+}

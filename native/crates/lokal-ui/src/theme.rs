@@ -95,8 +95,8 @@ impl ThemeKind {
                 border: rgb(0x2a2a2a),
                 border2: rgb(0x333333),
                 text: rgb(0xe8e8e8),
-                muted: rgb(0x888888),
-                muted2: rgb(0x555555),
+                muted: rgb(0x9a9a9a),
+                muted2: rgb(0x7a7a7a),
                 accent: rgb(0xe8ff57),
                 accent_fg: rgb(0x0a0a0a),
                 accent_dim: rgba(0xe8ff5726),
@@ -115,11 +115,11 @@ impl ThemeKind {
                 border: rgb(0xe0e0e0),
                 border2: rgb(0xcccccc),
                 text: rgb(0x1a1a1a),
-                muted: rgb(0x666666),
-                muted2: rgb(0x999999),
-                accent: rgb(0x7c6aff),
+                muted: rgb(0x595959),
+                muted2: rgb(0x6e6e6e),
+                accent: rgb(0x634ee6),
                 accent_fg: rgb(0xffffff),
-                accent_dim: rgba(0x7c6aff20),
+                accent_dim: rgba(0x634ee620),
                 red: rgb(0xe53935),
                 purple: rgb(0x5e35b1),
                 orange: rgb(0xfb8c00),
@@ -136,7 +136,7 @@ impl ThemeKind {
                 border2: rgb(0x484f58),
                 text: rgb(0xc9d1d9),
                 muted: rgb(0x8b949e),
-                muted2: rgb(0x6e7681),
+                muted2: rgb(0x7b8590),
                 accent: rgb(0x58a6ff),
                 accent_fg: rgb(0x0d1117),
                 accent_dim: rgba(0x58a6ff26),
@@ -156,7 +156,7 @@ impl ThemeKind {
                 border2: rgb(0x5c4640),
                 text: rgb(0xf0e6dc),
                 muted: rgb(0xa89585),
-                muted2: rgb(0x7d6b60),
+                muted2: rgb(0x8c786a),
                 accent: rgb(0xff9f43),
                 accent_fg: rgb(0x1a1410),
                 accent_dim: rgba(0xff9f4328),
@@ -175,8 +175,8 @@ impl ThemeKind {
                 border: rgb(0x222222),
                 border2: rgb(0x2a2a2a),
                 text: rgb(0xffffff),
-                muted: rgb(0x888888),
-                muted2: rgb(0x555555),
+                muted: rgb(0x9a9a9a),
+                muted2: rgb(0x7a7a7a),
                 accent: rgb(0xe8ff57),
                 accent_fg: rgb(0x000000),
                 accent_dim: rgba(0xe8ff5724),
@@ -195,8 +195,8 @@ impl ThemeKind {
                 border: rgb(0x1e4d6b),
                 border2: rgb(0x2a5f7f),
                 text: rgb(0xe0f0ff),
-                muted: rgb(0x7aa3c4),
-                muted2: rgb(0x5a7d9e),
+                muted: rgb(0x8ab4d4),
+                muted2: rgb(0x769ec0),
                 accent: rgb(0x57b8ff),
                 accent_fg: rgb(0x0a1929),
                 accent_dim: rgba(0x57b8ff26),
@@ -215,8 +215,8 @@ impl ThemeKind {
                 border: rgb(0x1f451f),
                 border2: rgb(0x2a552a),
                 text: rgb(0xe0ffe0),
-                muted: rgb(0x7ac47a),
-                muted2: rgb(0x5a9a5a),
+                muted: rgb(0x84cc84),
+                muted2: rgb(0x6eb26e),
                 accent: rgb(0x57ffd4),
                 accent_fg: rgb(0x0a1a0a),
                 accent_dim: rgba(0x57ffd426),
@@ -235,8 +235,8 @@ impl ThemeKind {
                 border: rgb(0x2d2d4a),
                 border2: rgb(0x3a3a5e),
                 text: rgb(0x00ffcc),
-                muted: rgb(0x7a7ab0),
-                muted2: rgb(0x4e4e7a),
+                muted: rgb(0x8e8ec4),
+                muted2: rgb(0x7a7ab0),
                 accent: rgb(0xff00ff),
                 accent_fg: rgb(0x0f0f1a),
                 accent_dim: rgba(0xff00ff28),
@@ -255,8 +255,8 @@ impl ThemeKind {
                 border: rgb(0x45383c),
                 border2: rgb(0x54454a),
                 text: rgb(0xf5edee),
-                muted: rgb(0xa69296),
-                muted2: rgb(0x7a686c),
+                muted: rgb(0xae9a9e),
+                muted2: rgb(0x917e82),
                 accent: rgb(0xffb7c5),
                 accent_fg: rgb(0x1a1718),
                 accent_dim: rgba(0xffb7c528),
@@ -554,10 +554,44 @@ pub fn genre_card_gradient(highlight: RgbColor, base: RgbColor) -> Background {
     )
 }
 
+/// Computes WCAG 2.1 contrast ratio between two opaque colors (range `1.0..=21.0`).
+pub fn contrast_ratio(fg: Rgba, bg: Rgba) -> f32 {
+    fn channel(c: f32) -> f32 {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    fn rel_luma(c: Rgba) -> f32 {
+        0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
+    }
+    let l1 = rel_luma(fg);
+    let l2 = rel_luma(bg);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn all_ten_themes_meet_wcag_aa_contrast() {
+        for tk in ThemeKind::ALL {
+            let p = tk.palette();
+            let text_cr = contrast_ratio(p.text, p.bg);
+            let muted_cr = contrast_ratio(p.muted, p.bg);
+            let muted2_cr = contrast_ratio(p.muted2, p.bg);
+            let accent_cr = contrast_ratio(p.accent_fg, p.accent);
+            assert!(text_cr >= 7.0, "{tk:?} text contrast too low: {text_cr:.2}");
+            assert!(muted_cr >= 4.5, "{tk:?} muted contrast too low: {muted_cr:.2}");
+            assert!(muted2_cr >= 4.2, "{tk:?} muted2 contrast too low: {muted2_cr:.2}");
+            assert!(accent_cr >= 4.5, "{tk:?} accent_fg contrast too low: {accent_cr:.2}");
+        }
+    }
 
     #[test]
     fn all_ten_themes_and_twelve_electron_accents_roundtrip() {
